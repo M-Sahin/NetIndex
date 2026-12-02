@@ -234,4 +234,36 @@ public class BuilderExtensionsTests
         builder.Services
             .Should().Contain(sd => sd.ServiceType == typeof(IValidateOptions<PgvectorOptions>));
     }
+
+    /// <summary>Without a setting, the store creates what it needs on first use, as in 0.9.6.</summary>
+    [Fact]
+    public void PgvectorOptions_ProvisionOnFirstUse_DefaultsToTrue()
+    {
+        new PgvectorOptions().ProvisionOnFirstUse.Should().BeTrue();
+    }
+
+    /// <summary>ProvisionOnFirstUse binds from configuration, and is left at its default when absent.</summary>
+    [Theory]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    [InlineData(null, true)]
+    public void UsePgvector_WithSection_BindsProvisionOnFirstUse(string? configured, bool expected)
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["Pgvector:ConnectionString"] = "Host=localhost;Database=rag",
+            ["Pgvector:Dimensions"] = "4",
+        };
+        if (configured is not null)
+        {
+            values["Pgvector:ProvisionOnFirstUse"] = configured;
+        }
+
+        var section = new ConfigurationBuilder().AddInMemoryCollection(values).Build().GetSection("Pgvector");
+        var builder = CreateBuilder();
+        builder.UsePgvector(section);
+
+        var resolved = builder.Services.BuildServiceProvider().GetRequiredService<IOptions<PgvectorOptions>>().Value;
+        resolved.ProvisionOnFirstUse.Should().Be(expected);
+    }
 }

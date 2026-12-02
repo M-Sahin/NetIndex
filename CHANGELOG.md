@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-02
+
+### Added
+
+- `NetIndex.Storage.Pgvector`: `PgvectorVectorStore.ProvisionAsync(connectionString, dimensions, recreateIfEmpty = false, cancellationToken)` creates, once, with a connection that may create, exactly what first use creates: the `vector` extension when it is missing, `rag_chunks` and its two indexes. It is idempotent. When the table exists with another vector size it fails with `NetIndexConfigurationException`; with `recreateIfEmpty: true` it drops and re-creates the table at the new size, in one locked transaction, only when it holds no rows.
+- `PgvectorOptions.ProvisionOnFirstUse` (default `true`). Set to `false`, the store runs on a role that holds only `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `rag_chunks`, `USAGE` on its sequence and `USAGE` on its schema: it issues no `CREATE`, `ALTER` or `DROP`, and on first use only checks the catalog. A missing table, one without a `vector` `embedding` column, or one of another vector size fails first use with `NetIndexConfigurationException` that names the cause and asks for `ProvisionAsync`; the store then recovers on its own once provisioning has run.
+
+### Changed
+
+- First-use creation and `ProvisionAsync` share one table definition and issue the same statements. The default (`ProvisionOnFirstUse = true`) behaves as in 0.9.6.
+- The pgvector permission-denied error during first use now covers the table and its indexes as well as the extension, and points at `ProvisionAsync` and `ProvisionOnFirstUse`. The dimension-mismatch message points at `ProvisionAsync(..., recreateIfEmpty: true)`. Exception types are unchanged.
+
 ## [0.9.6] - 2026-11-01
 
 ### Added
