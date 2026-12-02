@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-02
+
+### Added
+
+- `IChatClient.CompleteAsync(ChatTurnRequest, cancellationToken)`: one turn of a conversation with tool calling and a caller-supplied system prompt. The caller offers tools as `ToolDefinition` values (name, description, JSON Schema sent unchanged); the model's requests come back as typed `ToolCall` values (id, name, JSON-object arguments) on the returned `ChatTurn`. The engine never executes a tool: the caller runs the calls and sends the turn back with its `ToolResult` values as a `ToolStep` in `ChatTurnRequest.Steps`, until a turn has no tool call. Bounding the loop stays with the caller.
+- A malformed tool call (no name, a tool that was not offered, arguments that are not a JSON object; on Azure OpenAI also no id or a repeated id) fails the whole turn with `NetIndexProviderException`, `ErrorCode` `ToolCall.MalformedErrorCode` (`malformed_tool_call`), not retryable. It is never skipped. A reply with neither text nor a tool call fails with `empty_response`, as `GenerateAsync` does.
+- `ChatTurnRequest`, `ChatTurn`, `ToolDefinition`, `ToolCall`, `ToolResult` and `ToolStep` in `NetIndex.Core.Abstractions` validate on construction (`ArgumentException`): tool names `^[a-zA-Z0-9_-]{1,64}$` and unique per request, a non-blank system prompt, and every call of a step answered exactly once. NOUNS.md registers them as nouns 22 (Tool) and 23 (Turn).
+- `NetIndex.Providers.Ollama` and `NetIndex.Providers.AzureOpenAI` implement `CompleteAsync`. Ollama posts one non-streaming request to `/api/chat` and, since Ollama issues no ids, assigns `call_{step}_{index}`; Azure OpenAI sends function tools through the SDK and keeps Azure's ids. Both pass one shared contract suite (`ChatToolContractSuite` in `tests/NetIndex.Testing.Common`), run at the HTTP wire level, including a model that returns no tool call and malformed calls.
+- `OllamaChatOptions.SystemPrompt` and `AzureOpenAIChatOptions.SystemPrompt` (default `null`): when set, replaces the built-in system prompt on `GenerateAsync`, `GenerateStreamingAsync` and `CompleteAsync`. `ChatTurnRequest.SystemPrompt` takes precedence over it. A blank value fails options validation.
+
+### Changed
+
+- Nothing for existing callers: without the new option and method, every request is the one 0.9.7 sends. `IChatClient.CompleteAsync` has a default implementation, so custom chat clients and test doubles keep compiling: it serves a request without a system prompt, tools or steps through `GenerateAsync`, and FAILS CLOSED otherwise with `NetIndexConfigurationException` rather than drop them. `NetIndex.Providers.OpenAI` and the in-memory chat client use that default in this release. `FinishReason` is unchanged: a turn that requested tools reports `FinishReason.Stop`; test `ChatTurn.ToolCalls`.
+
 ## [0.9.7] - 2026-12-02
 
 ### Added

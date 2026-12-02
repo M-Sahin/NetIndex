@@ -11,4 +11,11 @@ public sealed class OllamaChatOptions
 
     /// <summary>Gets or sets the HTTP timeout. Default: 120 seconds (chat generation is slower than embedding).</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// Gets or sets the system prompt sent with every chat request, replacing the provider's built-in one.
+    /// Default: <c>null</c>, which keeps the built-in prompt. A <see cref="NetIndex.Core.Abstractions.ChatTurnRequest.SystemPrompt"/>
+    /// given per request takes precedence over this value.
+    /// </summary>
+    public string? SystemPrompt { get; set; }
 }

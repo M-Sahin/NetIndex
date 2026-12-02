@@ -18,6 +18,10 @@ internal sealed class AzureOpenAIChatOptionsValidator : IValidateOptions<AzureOp
         {
             failures.Add("AzureOpenAIChatOptions.Timeout must be greater than TimeSpan.Zero.");
         }
+        if (options.SystemPrompt is not null && string.IsNullOrWhiteSpace(options.SystemPrompt))
+        {
+            failures.Add("AzureOpenAIChatOptions.SystemPrompt must not be blank; leave it unset for the built-in prompt.");
+        }
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
