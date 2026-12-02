@@ -34,6 +34,8 @@ services.AddNetIndex(builder => builder
     .Build());
 ```
 
+By default the pgvector store creates its table on first use. To run the application on a database role without schema rights, create the table once with `PgvectorVectorStore.ProvisionAsync(adminConnectionString, dimensions)` and set `ProvisionOnFirstUse = false`; see the [pgvector package README](src/Storage/NetIndex.Storage.Pgvector/README.md#2-least-privilege-provision-once-run-on-data-rights-only).
+
 **Standard OpenAI** (any cloud or on-premises):
 
 ```csharp

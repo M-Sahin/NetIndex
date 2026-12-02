@@ -15,6 +15,7 @@ public sealed class PgvectorVectorStore : IVectorStore, IAsyncDisposable
 {
     private readonly NpgsqlDataSource _dataSource;
     private readonly int _dimensions;
+    private readonly bool _provisionOnFirstUse;
     private volatile bool _initialized;
 
     // 0 = live, 1 = disposed. Interlocked.CompareExchange gives atomic claim-once semantics.
@@ -44,6 +45,7 @@ public sealed class PgvectorVectorStore : IVectorStore, IAsyncDisposable
             opt.Dimensions,
             $"{nameof(PgvectorOptions)}.{nameof(PgvectorOptions.Dimensions)}");
         _dimensions = opt.Dimensions;
+        _provisionOnFirstUse = opt.ProvisionOnFirstUse;
 
         var builder = new NpgsqlDataSourceBuilder(opt.ConnectionString);
         builder.UseVector();
@@ -408,6 +410,77 @@ public sealed class PgvectorVectorStore : IVectorStore, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Creates what the store needs, once, on a connection whose role may create it: the <c>vector</c> extension when it
+    /// is missing, the <c>rag_chunks</c> table and its indexes. These are the very statements the store issues on first
+    /// use while <see cref="PgvectorOptions.ProvisionOnFirstUse"/> is <see langword="true"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Run it with an administrator (or schema owner) connection before an application whose role holds data rights only
+    /// starts with <see cref="PgvectorOptions.ProvisionOnFirstUse"/> set to <see langword="false"/>. It is idempotent:
+    /// against a provisioned database it changes nothing and does not fail.
+    /// </para>
+    /// <para>
+    /// The table is created in the first schema of the connection's search path, as on first use, so provision with the
+    /// search path the application connects with. Grants to the application's role are the caller's to make.
+    /// </para>
+    /// </remarks>
+    /// <param name="connectionString">A connection whose role may create the table and its indexes, and the
+    /// <c>vector</c> extension when it is not installed yet.</param>
+    /// <param name="dimensions">The embedding dimension count; the same value as <see cref="PgvectorOptions.Dimensions"/>.</param>
+    /// <param name="recreateIfEmpty">
+    /// What to do when <c>rag_chunks</c> already exists with another vector size. <see langword="false"/> (the default)
+    /// fails. <see langword="true"/> drops the table and creates it at <paramref name="dimensions"/>, but only when it holds
+    /// no rows; grants on the dropped table go with it and must be made again.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task that completes when the extension, the table and its indexes exist.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="connectionString"/> is null or whitespace.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="dimensions"/> is zero or negative.</exception>
+    /// <exception cref="NetIndexConfigurationException">
+    /// Thrown when <c>rag_chunks</c> exists with another vector size and <paramref name="recreateIfEmpty"/> is
+    /// <see langword="false"/>, or the table holds rows. Nothing is changed.
+    /// </exception>
+    /// <exception cref="NetIndexStorageException">Thrown when PostgreSQL refuses or fails, for example when the role may not create.</exception>
+    public static async Task ProvisionAsync(
+        string connectionString,
+        int dimensions,
+        bool recreateIfEmpty = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(dimensions);
+
+        var builder = new NpgsqlDataSourceBuilder(connectionString);
+        builder.UseVector();
+        var dataSource = builder.Build();
+        await using (dataSource.ConfigureAwait(false))
+        {
+            try
+            {
+                await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+                await ProvisionSchemaAsync(connection, dimensions, recreateIfEmpty, cancellationToken).ConfigureAwait(false);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege)
+            {
+                throw PermissionDenied(ex, "Provision");
+            }
+            catch (NetIndexException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw WrapStorageException(ex, "Provision");
+            }
+        }
+    }
+
     private async Task EnsureInitializedAsync(CancellationToken ct)
     {
         if (_initialized)
@@ -438,86 +511,23 @@ public sealed class PgvectorVectorStore : IVectorStore, IAsyncDisposable
         {
             await using var connection = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
 
-            await using (var cmd = connection.CreateCommand())
+            if (_provisionOnFirstUse)
             {
-                cmd.CommandText = "CREATE EXTENSION IF NOT EXISTS vector";
-                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                await ProvisionSchemaAsync(connection, _dimensions, recreateIfEmpty: false, ct).ConfigureAwait(false);
             }
-
-            // The data source's type catalog was snapshotted when this connection opened —
-            // before the vector extension existed. Refresh so Pgvector.Vector parameters can be bound.
-            await connection.ReloadTypesAsync().ConfigureAwait(false);
-
-            await using (var cmd = connection.CreateCommand())
+            else
             {
-                cmd.CommandText = $"""
-                    CREATE TABLE IF NOT EXISTS rag_chunks (
-                        id            SERIAL PRIMARY KEY,
-                        chunk_id      TEXT UNIQUE NOT NULL,
-                        document_id   TEXT NOT NULL,
-                        text_content  TEXT NOT NULL,
-                        metadata_json TEXT,
-                        embedding     vector({_dimensions})
-                    )
-                    """;
-                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
+                // Reads the catalog only: no CREATE, ALTER or DROP is ever issued on this path.
+                await VerifySchemaAsync(connection, _dimensions, ct).ConfigureAwait(false);
 
-            // Validate that the existing embedding column's dimension matches _dimensions.
-            // Guards against deploying a different Dimensions value against an already-initialized schema.
-            await using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = """
-                    SELECT atttypmod
-                    FROM pg_attribute
-                    WHERE attrelid = 'rag_chunks'::regclass
-                      AND attname = 'embedding'
-                      AND attnum > 0
-                    """;
-                var atttypmod = (int?)await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
-                if (atttypmod.HasValue && atttypmod.Value != -1)
-                {
-                    // pgvector stores the raw dimension in atttypmod (see vector_typmod_in in pgvector source)
-                    var storedDimensions = atttypmod.Value;
-                    if (storedDimensions != _dimensions)
-                    {
-                        throw new NetIndexConfigurationException(
-                            $"PgvectorOptions.Dimensions mismatch: store was initialized with {storedDimensions} dimensions " +
-                            $"but is now configured with {_dimensions}. " +
-                            $"Drop and re-create the 'rag_chunks' table to change the embedding dimension.",
-                            propertyName: "Dimensions",
-                            expectedValue: storedDimensions,
-                            actualValue: _dimensions);
-                    }
-                }
-            }
-
-            // ReplaceDocumentAsync and DeleteAsync look chunks up by document_id.
-            await using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = "CREATE INDEX IF NOT EXISTS idx_rag_chunks_document_id ON rag_chunks (document_id)";
-                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
-
-            await using (var cmd = connection.CreateCommand())
-            {
-                cmd.CommandText = $"""
-                    CREATE INDEX IF NOT EXISTS idx_rag_chunks_embedding
-                    ON rag_chunks USING hnsw (embedding vector_cosine_ops)
-                    """;
-                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                // The type catalog may predate provisioning (an earlier first use failed); refresh so
+                // Pgvector.Vector parameters can be bound.
+                await connection.ReloadTypesAsync().ConfigureAwait(false);
             }
         }
-        catch (PostgresException ex) when (ex.SqlState == "42501")
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege)
         {
-            throw new NetIndexStorageException(
-                "Permission denied creating the 'vector' extension. " +
-                "A database administrator must run 'CREATE EXTENSION vector' once on this database, " +
-                "or grant the connecting user the pg_extension_owner role.",
-                "PgvectorVectorStore",
-                "Initialize",
-                null,
-                ex);
+            throw PermissionDenied(ex, "Initialize");
         }
         catch (NetIndexConfigurationException)
         {
@@ -532,6 +542,203 @@ public sealed class PgvectorVectorStore : IVectorStore, IAsyncDisposable
             throw WrapStorageException(ex, "Initialize");
         }
     }
+
+    // ---- Schema definition: the single source for first-use creation and ProvisionAsync ----
+
+    private const string CreateExtensionSql = "CREATE EXTENSION IF NOT EXISTS vector";
+
+    // ReplaceDocumentAsync and DeleteAsync look chunks up by document_id.
+    private const string CreateDocumentIdIndexSql =
+        "CREATE INDEX IF NOT EXISTS idx_rag_chunks_document_id ON rag_chunks (document_id)";
+
+    private const string CreateEmbeddingIndexSql = """
+        CREATE INDEX IF NOT EXISTS idx_rag_chunks_embedding
+        ON rag_chunks USING hnsw (embedding vector_cosine_ops)
+        """;
+
+    private static string CreateTableSql(int dimensions) => $"""
+        CREATE TABLE IF NOT EXISTS rag_chunks (
+            id            SERIAL PRIMARY KEY,
+            chunk_id      TEXT UNIQUE NOT NULL,
+            document_id   TEXT NOT NULL,
+            text_content  TEXT NOT NULL,
+            metadata_json TEXT,
+            embedding     vector({dimensions})
+        )
+        """;
+
+    /// <summary>Issues the schema statements. Shared by first-use creation and <see cref="ProvisionAsync"/>.</summary>
+    private static async Task ProvisionSchemaAsync(
+        NpgsqlConnection connection,
+        int dimensions,
+        bool recreateIfEmpty,
+        CancellationToken ct)
+    {
+        await ExecuteAsync(connection, null, CreateExtensionSql, ct).ConfigureAwait(false);
+
+        // The data source's type catalog was snapshotted when this connection opened —
+        // possibly before the vector extension existed. Refresh so Pgvector.Vector parameters can be bound.
+        await connection.ReloadTypesAsync().ConfigureAwait(false);
+
+        await ExecuteAsync(connection, null, CreateTableSql(dimensions), ct).ConfigureAwait(false);
+
+        // Guards against deploying a different Dimensions value against an already-initialized schema.
+        var storedDimensions = await ReadStoredDimensionsAsync(connection, ct).ConfigureAwait(false);
+        if (storedDimensions is { } stored && stored != dimensions)
+        {
+            if (!recreateIfEmpty)
+            {
+                throw DimensionMismatch(stored, dimensions);
+            }
+
+            await RecreateEmptyTableAsync(connection, dimensions, stored, ct).ConfigureAwait(false);
+        }
+
+        await ExecuteAsync(connection, null, CreateDocumentIdIndexSql, ct).ConfigureAwait(false);
+        await ExecuteAsync(connection, null, CreateEmbeddingIndexSql, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Drops and re-creates <c>rag_chunks</c> at a new size, in one transaction, only while it holds no rows.</summary>
+    private static async Task RecreateEmptyTableAsync(
+        NpgsqlConnection connection,
+        int dimensions,
+        int storedDimensions,
+        CancellationToken ct)
+    {
+        await using var transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+
+        // Blocks concurrent writers until commit, so no row can arrive between the check and the drop.
+        await ExecuteAsync(connection, transaction, "LOCK TABLE rag_chunks IN ACCESS EXCLUSIVE MODE", ct).ConfigureAwait(false);
+
+        bool hasRows;
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM rag_chunks)";
+            hasRows = (bool)(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
+        }
+
+        if (hasRows)
+        {
+            throw new NetIndexConfigurationException(
+                $"The 'rag_chunks' table holds rows embedded with {storedDimensions} dimensions, so it is not re-created " +
+                $"at {dimensions}. Keep Dimensions at {storedDimensions}, or remove the rows (and re-ingest at the new size) first.",
+                propertyName: nameof(PgvectorOptions.Dimensions),
+                expectedValue: storedDimensions,
+                actualValue: dimensions);
+        }
+
+        await ExecuteAsync(connection, transaction, "DROP TABLE rag_chunks", ct).ConfigureAwait(false);
+        await ExecuteAsync(connection, transaction, CreateTableSql(dimensions), ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Checks, from the catalog alone, that <c>rag_chunks</c> exists with a <c>vector</c> column of the configured size.
+    /// </summary>
+    private static async Task VerifySchemaAsync(NpgsqlConnection connection, int dimensions, CancellationToken ct)
+    {
+        bool tableFound;
+        string? columnType;
+        int columnTypmod;
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT c.oid IS NOT NULL, t.typname::text, a.atttypmod
+                FROM (SELECT to_regclass('rag_chunks') AS oid) AS c
+                LEFT JOIN pg_catalog.pg_attribute AS a
+                       ON a.attrelid = c.oid AND a.attname = 'embedding' AND a.attnum > 0 AND NOT a.attisdropped
+                LEFT JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            await reader.ReadAsync(ct).ConfigureAwait(false);
+            tableFound = reader.GetBoolean(0);
+            columnType = await reader.IsDBNullAsync(1, ct).ConfigureAwait(false) ? null : reader.GetString(1);
+            columnTypmod = await reader.IsDBNullAsync(2, ct).ConfigureAwait(false) ? -1 : reader.GetInt32(2);
+        }
+
+        if (!tableFound)
+        {
+            throw NotProvisioned(
+                "The 'rag_chunks' table was not found (or is not visible to this role: check USAGE on its schema and the search path)",
+                dimensions);
+        }
+
+        if (!string.Equals(columnType, "vector", StringComparison.Ordinal))
+        {
+            throw NotProvisioned(
+                "The 'rag_chunks' table has no 'embedding' column of type vector",
+                dimensions);
+        }
+
+        // pgvector stores the raw dimension in atttypmod; -1 means a vector column without a declared size.
+        if (columnTypmod != -1 && columnTypmod != dimensions)
+        {
+            throw DimensionMismatch(columnTypmod, dimensions);
+        }
+    }
+
+    private static async Task<int?> ReadStoredDimensionsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT atttypmod
+            FROM pg_attribute
+            WHERE attrelid = 'rag_chunks'::regclass
+              AND attname = 'embedding'
+              AND attnum > 0
+            """;
+        var atttypmod = (int?)await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+
+        // pgvector stores the raw dimension in atttypmod (see vector_typmod_in in pgvector source); -1 means none declared.
+        return atttypmod is { } value && value != -1 ? value : null;
+    }
+
+    private static async Task ExecuteAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        string sql,
+        CancellationToken ct)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static NetIndexConfigurationException DimensionMismatch(int storedDimensions, int configuredDimensions) =>
+        new(
+            $"PgvectorOptions.Dimensions mismatch: store was initialized with {storedDimensions} dimensions " +
+            $"but is now configured with {configuredDimensions}. " +
+            $"To change the size of an empty 'rag_chunks' table, run PgvectorVectorStore.ProvisionAsync with " +
+            $"recreateIfEmpty: true on a connection that may create it; a table that holds rows is never re-created.",
+            propertyName: nameof(PgvectorOptions.Dimensions),
+            expectedValue: storedDimensions,
+            actualValue: configuredDimensions);
+
+    private static NetIndexConfigurationException NotProvisioned(string cause, int dimensions) =>
+        new(
+            $"{cause}. PgvectorOptions.ProvisionOnFirstUse is false, so the store does not create or change it: " +
+            $"run PgvectorVectorStore.ProvisionAsync once (dimensions: {dimensions}) on a connection that may create the table, " +
+            $"then grant this role SELECT, INSERT, UPDATE and DELETE on it and USAGE on its sequence and schema.",
+            propertyName: nameof(PgvectorOptions.ProvisionOnFirstUse),
+            expectedValue: "rag_chunks",
+            actualValue: null);
+
+    private static NetIndexStorageException PermissionDenied(PostgresException ex, string operation) =>
+        new(
+            $"Permission denied while creating the pgvector schema (the 'vector' extension, the 'rag_chunks' table " +
+            $"or its indexes): {ex.MessageText}. " +
+            (operation == "Provision"
+                ? "Provision with a role that may create them; a database administrator can install the extension " +
+                  "beforehand with 'CREATE EXTENSION vector'."
+                : "Run PgvectorVectorStore.ProvisionAsync once on a connection that may create them, then set " +
+                  "PgvectorOptions.ProvisionOnFirstUse to false to run on a role with data rights only."),
+            "PgvectorVectorStore",
+            operation,
+            null,
+            ex);
+
 
     private async Task UpsertChunkAsync(
         RagChunk chunk,
