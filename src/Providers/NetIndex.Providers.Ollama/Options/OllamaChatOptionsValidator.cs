@@ -24,6 +24,10 @@ public sealed class OllamaChatOptionsValidator : IValidateOptions<OllamaChatOpti
         {
             return ValidateOptionsResult.Fail("OllamaChatOptions.Timeout must be positive.");
         }
+        if (options.SystemPrompt is not null && string.IsNullOrWhiteSpace(options.SystemPrompt))
+        {
+            return ValidateOptionsResult.Fail("OllamaChatOptions.SystemPrompt must not be blank; leave it unset for the built-in prompt.");
+        }
         return ValidateOptionsResult.Success;
     }
 }

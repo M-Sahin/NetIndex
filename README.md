@@ -96,6 +96,47 @@ Every stage is an interface. Swap implementations without touching application c
 | Auth | `ITenantResolver` | `DenyAllTenantResolver` (default), bring your own |
 | Reranking | `IDocumentReranker` | Bring your own cross-encoder |
 
+### Tool calling and system prompts
+
+`IChatClient.CompleteAsync` runs one turn of a conversation. Offer tools and the model either answers or asks you to run some: its requests come back as typed `ToolCall` values (id, name, JSON arguments). NetIndex never executes a tool. You run the calls, send the results back as a `ToolStep`, and repeat until the model answers without a call. A malformed call (no name, a tool you did not offer, arguments that are not a JSON object) fails the turn with `NetIndexProviderException` and `ErrorCode == ToolCall.MalformedErrorCode`; it is never skipped.
+
+```csharp
+var search = new ToolDefinition("search", "Searches the documents.",
+    JsonSerializer.SerializeToElement(new
+    {
+        type = "object",
+        properties = new { query = new { type = "string" } },
+        required = new[] { "query" },
+    }));
+
+var request = new ChatTurnRequest("Which contracts renew in March?")
+{
+    SystemPrompt = "Answer only from the tool results.", // optional: replaces the provider's prompt
+    Tools = [search],
+};
+
+var steps = new List<ToolStep>();
+for (var round = 0; round < 5; round++)                   // bounding the loop is your job
+{
+    var turn = await chat.CompleteAsync(request with { Steps = steps });
+    if (turn.ToolCalls.Count == 0)
+    {
+        Console.WriteLine(turn.Text);
+        break;
+    }
+
+    var results = new List<ToolResult>();
+    foreach (var call in turn.ToolCalls)
+    {
+        results.Add(new ToolResult(call.Id, await RunToolAsync(call))); // your code runs the tool
+    }
+
+    steps.Add(new ToolStep(turn, results));
+}
+```
+
+To change the system prompt for every request, including `GenerateAsync` and `GenerateStreamingAsync`, set `SystemPrompt` on `OllamaChatOptions` or `AzureOpenAIChatOptions`. A prompt on the request wins over the configured one; with neither, the built-in prompt is used, as before. The Ollama and Azure OpenAI providers implement `CompleteAsync`; other chat clients get a default that serves plain requests through `GenerateAsync` and throws `NetIndexConfigurationException` for a system prompt or tools rather than ignore them.
+
 ### Chunking strategies
 
 - **FixedSize** — Splits on `\n\n`, merges segments up to a character budget (1 token ≈ 4 chars). Configurable overlap. Good for uniform technical documents.

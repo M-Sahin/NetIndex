@@ -53,4 +53,14 @@ public sealed class AzureOpenAIChatOptions
     /// Increase this value for long-form generation workloads.
     /// </remarks>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// Gets or sets the system prompt sent with every chat request, replacing the provider's built-in one.
+    /// </summary>
+    /// <remarks>
+    /// Default: <c>null</c>, which keeps the built-in prompt. A
+    /// <see cref="NetIndex.Core.Abstractions.ChatTurnRequest.SystemPrompt"/> given per request takes precedence over
+    /// this value.
+    /// </remarks>
+    public string? SystemPrompt { get; set; }
 }
