@@ -26,7 +26,7 @@ internal static class PartFormat
 
     /// <summary>Which reader a mail file needs, from its first bytes.</summary>
     public static MailFileKind KindOf(ReadOnlySpan<byte> file)
-        => file.StartsWith(CompoundFileGuard.Signature) ? MailFileKind.Msg : MailFileKind.Eml;
+        => file.StartsWith(CompoundFile.Signature) ? MailFileKind.Msg : MailFileKind.Eml;
 
     private static bool HasExtension(string name, string extension) => name.EndsWith(extension, StringComparison.OrdinalIgnoreCase);
 }

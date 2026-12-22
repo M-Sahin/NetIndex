@@ -14,13 +14,14 @@ internal static class InlineStyle
         for (var i = 0; i <= text.Length; i++)
         {
             var c = i < text.Length ? text[i] : ';';
-            if (quote != '\0' && i < text.Length)
+            if (c == '\\' && i < text.Length)
             {
-                if (c == '\\')
-                {
-                    i++;
-                }
-                else if (c == quote)
+                // The next character is not what it seems.
+                i++;
+            }
+            else if (quote != '\0' && i < text.Length)
+            {
+                if (c == quote)
                 {
                     quote = '\0';
                 }
@@ -55,8 +56,8 @@ internal static class InlineStyle
             return;
         }
 
-        var property = declaration[..colon].Trim();
-        var value = declaration[(colon + 1)..].Trim();
+        var property = Unescape(declaration[..colon]).Trim();
+        var value = Unescape(declaration[(colon + 1)..]).Trim();
         if (property.Equals("display", StringComparison.OrdinalIgnoreCase))
         {
             display = display.Next(value, "none", "none");
@@ -65,6 +66,40 @@ internal static class InlineStyle
         {
             visibility = visibility.Next(value, "hidden", "collapse");
         }
+    }
+
+    /// <summary>Resolves CSS escapes: a backslash and up to six hexadecimal digits, or a backslash and any character.</summary>
+    private static ReadOnlySpan<char> Unescape(ReadOnlySpan<char> text)
+    {
+        if (!text.Contains('\\'))
+        {
+            return text;
+        }
+
+        var plain = new System.Text.StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '\\')
+            {
+                plain.Append(text[i]);
+                continue;
+            }
+
+            var digits = 0;
+            while (digits < 6 && i + 1 + digits < text.Length && char.IsAsciiHexDigit(text[i + 1 + digits]))
+            {
+                digits++;
+            }
+
+            if (digits > 0)
+            {
+                var code = int.Parse(text.Slice(i + 1, digits), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
+                plain.Append(code < 0xD800 ? (char)code : '?');
+                i += digits + (i + 1 + digits < text.Length && char.IsWhiteSpace(text[i + 1 + digits]) ? 1 : 0);
+            }
+        }
+
+        return plain.ToString();
     }
 
     private static string WithoutComments(string css)

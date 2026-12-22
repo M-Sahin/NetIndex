@@ -101,7 +101,7 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
             draft.Flags |= MailFlags.Signed;
             for (var i = 0; i < multipart.Count; i++)
             {
-                if (i != 1)
+                if (i != 1 || !IsSignature(multipart[i], multipart))
                 {
                     Read(multipart[i], inside with { IsRoot = i == 0 && place.IsRoot });
                 }
@@ -277,6 +277,13 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
             && part.Headers[HeaderId.ContentType]?.Split(';')[0].Trim().ToLowerInvariant() is { } type
             && (type == subtype || (subtype == "plain" && type is "" or "text"));
     }
+
+    /// <summary>Whether the second part of a signed message is the signature. A sender can put anything there.</summary>
+    private static bool IsSignature(MimeEntity part, Multipart signed)
+        => part.ContentType.MimeType.ToLowerInvariant() is "application/pgp-signature" or "application/pkcs7-signature" or "application/x-pkcs7-signature"
+            || (part.ContentType.MediaType.Equals("application", StringComparison.OrdinalIgnoreCase)
+                && part.ContentType.MediaSubtype.EndsWith("-signature", StringComparison.OrdinalIgnoreCase)
+                && part.ContentType.MimeType.Equals(signed.ContentType.Parameters["protocol"], StringComparison.OrdinalIgnoreCase));
 
     private static bool IsCms(MimePart part, bool isRoot)
         => part.ContentType.IsMimeType("application", "pkcs7-mime") || part.ContentType.IsMimeType("application", "x-pkcs7-mime")

@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Text;
-using OpenMcdf;
 
 namespace NetIndex.Ingestion.Mail.Internal;
 
@@ -18,12 +17,14 @@ internal sealed class OutlookProperties
     private const int MaxPropertyStreamSize = 1024 * 1024;
     private const int MaxTextBytes = 128 * 1024;
 
-    private readonly Storage _storage;
+    private readonly CompoundFile.Folder _folder;
+    private readonly CancellationToken _cancellationToken;
     private readonly Dictionary<ushort, (ushort Type, ulong Value)> _fixed = [];
 
-    public OutlookProperties(Storage storage, int headerSize, int? inheritedCodePage = null)
+    public OutlookProperties(CompoundFile.Folder folder, int headerSize, int? inheritedCodePage, CancellationToken cancellationToken)
     {
-        _storage = storage;
+        _folder = folder;
+        _cancellationToken = cancellationToken;
         var properties = ReadStream(PropertyStream, MaxPropertyStreamSize, out _)
             ?? throw MailFailure.Malformed("The file is not an Outlook message: it has no properties.");
         for (var at = headerSize; at + 16 <= properties.Length; at += 16)
@@ -67,16 +68,16 @@ internal sealed class OutlookProperties
         }
 
         var encoding = strict ? MailCharsets.Find(CodePage ?? 0) : KnownEncoding();
-        using var reader = TextDecoding.Open(() => new MemoryStream(bytes, writable: false), encoding, html: false, CancellationToken.None);
+        using var reader = TextDecoding.Open(() => new MemoryStream(bytes, writable: false), encoding, html: false, _cancellationToken);
         return reader.ReadToEnd().TrimEnd('\0');
     }
 
     public byte[]? Bytes(ushort id, int maxBytes, out bool cut) => ReadStream(Name(id, 0x0102), maxBytes, out cut);
 
-    /// <summary>The size of a binary property; <see langword="null"/> when there is none.</summary>
-    public long? Size(ushort id) => _storage.TryGetEntryInfo(Name(id, 0x0102), out var entry) && entry.Type == EntryType.Stream ? entry.Length : null;
+    /// <summary>A binary property that has not been read yet; <see langword="null"/> when there is none.</summary>
+    public CompoundFile.Content? Content(ushort id) => _folder.Find(Name(id, 0x0102));
 
-    public Storage? Object(ushort id) => _storage.TryOpenStorage(Name(id, 0x000D), out var inner) ? inner : null;
+    public CompoundFile.Folder? Object(ushort id) => _folder.Open(Name(id, 0x000D));
 
     private Encoding? KnownEncoding()
     {
@@ -92,25 +93,17 @@ internal sealed class OutlookProperties
 
     private byte[]? ReadStream(string name, int maxBytes, out bool cut)
     {
+        _cancellationToken.ThrowIfCancellationRequested();
         cut = false;
-        if (!_storage.TryGetEntryInfo(name, out var entry) || entry.Type != EntryType.Stream)
+        if (_folder.Find(name) is not { } content)
         {
             return null;
         }
 
-        try
-        {
-            using var stream = _storage.OpenStream(name);
-            var bytes = new byte[Math.Min(stream.Length, maxBytes)];
-            stream.ReadExactly(bytes);
-            cut = stream.Length > bytes.Length;
-            return bytes;
-        }
-        catch (Exception exception) when (exception is IOException or FormatException or ArgumentException or InvalidOperationException)
-        {
-            Damaged = true;
-            return null;
-        }
+        var bytes = content.Read(maxBytes);
+        Damaged |= bytes is null;
+        cut = content.Length > maxBytes;
+        return bytes;
     }
 
     private static string Name(ushort id, ushort type) => $"__substg1.0_{id:X4}{type:X4}";

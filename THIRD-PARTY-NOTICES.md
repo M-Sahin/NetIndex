@@ -13,8 +13,8 @@ Versions as restored; each licence as stated in the package itself, unless the r
 | Package | Version | Licence | Publisher | Why it is here |
 |---|---|---|---|---|
 | [MimeKit.Core](https://github.com/jstedfast/MimeKit) | 5.1.1 | MIT | Jeffrey Stedfast | Reads `.eml`, HTML and RTF |
-| [MsgReader](https://github.com/Sicos1977/MSGReader) | 6.2.2 | MIT | Kees van Spelde | Reads the fields and plain text of `.msg` |
-| [OpenMcdf](https://github.com/openmcdf/openmcdf) | 3.4.0 | MPL-2.0 | ironfede, jeremy-visionaid | Compound files; by MsgReader and used directly |
+| [MsgReader](https://github.com/Sicos1977/MSGReader) | 6.2.2 | MIT | Kees van Spelde | Reads subject, date, id and plain text of `.msg` |
+| [OpenMcdf](https://github.com/openmcdf/openmcdf) | 3.4.0 | MPL-2.0 | ironfede, jeremy-visionaid | By MsgReader, and to hand it its input |
 | [RtfPipe](https://github.com/erdomke/RtfPipe) | 2.0.7677.4303 | MIT (1) | Eric Domke | By MsgReader; not called by NetIndex |
 | [Microsoft.Maui.Graphics](https://github.com/dotnet/maui) | 11.0.20 | MIT | Microsoft | By MsgReader; not called by NetIndex |
 | [Microsoft.IO.RecyclableMemoryStream](https://github.com/Microsoft/Microsoft.IO.RecyclableMemoryStream) | 4.0.1 | MIT | Microsoft | By MsgReader |

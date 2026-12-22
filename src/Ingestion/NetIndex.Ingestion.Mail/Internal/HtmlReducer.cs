@@ -459,6 +459,7 @@ internal sealed class HtmlReducer
 
     private static bool IsHidden(HtmlTagToken tag)
         => tag.Attributes.TryGetValue("hidden", out _)
+            || (tag.Name.Equals("dialog", StringComparison.OrdinalIgnoreCase) && !tag.Attributes.TryGetValue("open", out _))
             || (tag.Attributes.TryGetValue("style", out var style) && style.Value is { } css && InlineStyle.Hides(css));
 
     private static bool IsHeadContent(string name) => name.ToLowerInvariant()
@@ -475,7 +476,8 @@ internal sealed class HtmlReducer
     {
         "area" or "base" or "basefont" or "bgsound" or "br" or "col" or "embed" or "frame" or "hr" or "img" or "image" or "input" or "keygen"
             or "link" or "meta" or "param" or "source" or "track" or "wbr" => ElementKind.Void,
-        "head" or "script" or "style" or "title" or "template" or "iframe" or "noframes" or "noembed" => ElementKind.Dropped,
+        "head" or "script" or "style" or "title" or "template" or "iframe" or "noframes" or "noembed"
+            or "datalist" or "audio" or "video" or "canvas" => ElementKind.Dropped,
         "table" => ElementKind.Block | ElementKind.Table | ElementKind.Boundary,
         "caption" or "td" or "th" => ElementKind.Table | ElementKind.Boundary | ElementKind.Block,
         "tr" or "tbody" or "thead" or "tfoot" or "colgroup" => ElementKind.Table | ElementKind.Block,

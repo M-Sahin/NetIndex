@@ -208,6 +208,67 @@ public class HostileMailTests
         (await Load.FailureAsync(() => Load.EmlAsync(Msg.Mail().Body("x").Build()))).Should().Be(DocumentLoadFailureReason.Malformed);
     }
 
+    [Fact]
+    public async Task Msg_laid_out_to_make_a_reader_jump_ends_in_timeAsync()
+    {
+        // 2,000 recipients; first and last alternate, in the directory and in the container of small streams.
+        var file = Msg.Mail(subject: "s").Body("x");
+        for (var i = 0; i < 2_000; i++)
+        {
+            file.Recipient(1, $"Person {i}", $"p{i}@example.test");
+        }
+
+        var jumping = RawCompoundFile.Scatter(file.Build());
+        var mail = await Load.MsgAsync(jumping);
+        mail.TypedMetadata.To.Should().HaveCount(2_000);
+        mail.TypedMetadata.To[1_999].Should().Be(new MailParticipant("Person 1999", "p1999@example.test"));
+    }
+
+    [Fact]
+    public async Task Attachments_that_claim_more_bytes_than_the_file_has_cost_no_memoryAsync()
+    {
+        var file = Msg.Mail().Body("x");
+        for (var i = 0; i < 300; i++)
+        {
+            file.File($"{i}.pdf", new byte[5_000]);
+        }
+
+        var bytes = RawCompoundFile.Claim(file.Build(), 5_000, 90_000_000);
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var mail = await Load.MsgAsync(bytes);
+        (GC.GetTotalAllocatedBytes(precise: true) - before).Should().BeLessThan(2_000_000_000, "300 times 90 MB would be 27 GB");
+        mail.TypedMetadata.Flags.Should().Be(MailFlags.Incomplete);
+        mail.Skipped.Should().HaveCount(300).And.OnlyContain(s => s.ReasonCode == "malformed");
+    }
+
+    [Fact]
+    public async Task Compressed_bodies_of_one_file_have_one_limit_togetherAsync()
+    {
+        var options = new MailLoaderOptions { MaxFileSizeBytes = 3_000_000, MaxBodyCharacters = 1_000_000 };
+        var file = Msg.Mail(subject: "s").Body("x");
+        for (var i = 0; i < 6; i++)
+        {
+            file.Attached(Msg.Mail(subject: null).Bytes(0x1009, PackedRtf(1_000_000)));
+        }
+
+        var mail = await Load.MsgAsync(file.Build(), options);
+        mail.AttachedMessages.Should().HaveCount(6);
+        mail.AttachedMessages.Sum(m => (long)m.Content.Length).Should().BeInRange(1_000_000, 3_000_000);
+        mail.AttachedMessages[^1].TypedMetadata.Flags.Should().Be(MailFlags.Truncated);
+    }
+
+    [Fact]
+    public async Task Cancellation_is_seen_while_a_directory_is_readAsync()
+    {
+        var file = Msg.Mail().Body("x").Build();
+        using var source = new CancellationTokenSource();
+        var context = new MailReadContext(new MailLoaderOptions(), null, null, source.Token);
+        await source.CancelAsync();
+        FluentActions.Invoking(() => CompoundFile.Open(file, source.Token)).Should().Throw<OperationCanceledException>();
+        var opened = CompoundFile.Open(file, CancellationToken.None);
+        FluentActions.Invoking(() => new OutlookProperties(opened.Root, OutlookProperties.FileHeaderSize, null, context.CancellationToken)).Should().Throw<OperationCanceledException>();
+    }
+
     [Theory]
     [InlineData(100_000 / 8, false, false, false)]
     [InlineData(50_000, false, false, false)]
@@ -361,6 +422,42 @@ public class HostileMailTests
             using var source = new CancellationTokenSource(TimeSpan.FromMilliseconds(60));
             await FluentActions.Awaiting(() => Load.WithinAsync(() => load(source.Token))).Should().ThrowAsync<OperationCanceledException>();
         }
+    }
+
+    /// <summary>RTF text of one letter, compressed to an eighth: a literal, then references to what came just before.</summary>
+    private static byte[] PackedRtf(int length)
+    {
+        var data = new List<byte>(new byte[16]);
+        var start = Encoding.ASCII.GetBytes(@"{\rtf1\ansi " + new string('a', 32));
+        for (var i = 0; i < start.Length; i += 8)
+        {
+            data.Add(0);
+            data.AddRange(start.Skip(i).Take(8));
+        }
+
+        while (data.Count % 9 != 7)
+        {
+            data.Add((byte)'a');
+        }
+
+        // The dictionary is a ring of 4,096 characters, of which the first 207 are given. Each reference is to the last 17.
+        var position = 207 + (data.Count - 16 - ((data.Count - 16 + 8) / 9));
+        for (var done = start.Length; done < length; done += 8 * 17)
+        {
+            data.Add(0xFF);
+            for (var i = 0; i < 8; i++)
+            {
+                var from = (position - 17) & 0xFFF;
+                data.AddRange([(byte)(from >> 4), (byte)(((from & 0xF) << 4) | 0xF)]);
+                position += 17;
+            }
+        }
+
+        var bytes = data.ToArray();
+        BitConverter.GetBytes(bytes.Length - 4).CopyTo(bytes, 0);
+        BitConverter.GetBytes(length).CopyTo(bytes, 4);
+        "LZFu"u8.CopyTo(bytes.AsSpan(8));
+        return bytes;
     }
 
     private static MailLoaderOptions Unlimited => new() { MaxBodyCharacters = 100_000_000 };

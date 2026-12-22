@@ -84,4 +84,84 @@ internal static class RawCompoundFile
     private static void Put16(byte[] file, int at, int value) => BitConverter.GetBytes((ushort)value).CopyTo(file, at);
 
     private static void Put32(byte[] file, int at, int value) => BitConverter.GetBytes(value).CopyTo(file, at);
+
+    /// <summary>
+    /// The same file with its sectors moved about: along every chain (directory, tables, streams) the sectors now
+    /// alternate between the front of the file and its end.
+    /// </summary>
+    public static byte[] Scatter(byte[] file)
+    {
+        var sectors = (file.Length / 512) - 1;
+        var place = new int[sectors];
+        for (var i = 0; i < sectors; i++)
+        {
+            place[i] = i % 2 == 0 ? i / 2 : sectors - 1 - (i / 2);
+        }
+
+        var table = Table(file);
+        var moved = new byte[file.Length];
+        file.AsSpan(0, 512).CopyTo(moved);
+        for (var i = 0; i < sectors; i++)
+        {
+            file.AsSpan(512 * (i + 1), 512).CopyTo(moved.AsSpan(512 * (place[i] + 1)));
+        }
+
+        int Moved(int sector) => sector >= 0 && sector < sectors ? place[sector] : sector;
+        foreach (var at in (int[])[48, 60, 68, .. Enumerable.Range(0, 109).Select(i => 76 + (4 * i))])
+        {
+            Put32(moved, at, Moved(BitConverter.ToInt32(file, at)));
+        }
+
+        foreach (var entry in Entries(file, table))
+        {
+            var size = BitConverter.ToInt32(file, entry + 120);
+            var at = (512 * (place[(entry / 512) - 1] + 1)) + (entry % 512);
+            if (file[entry + 66] == 5 || (file[entry + 66] == 2 && size >= 4096))
+            {
+                Put32(moved, at + 116, Moved(BitConverter.ToInt32(file, entry + 116)));
+            }
+        }
+
+        for (var i = 0; i < sectors; i++)
+        {
+            var (from, to) = (512 * (table.Sectors[i / 128] + 1), 512 * (place[table.Sectors[place[i] / 128]] + 1));
+            Put32(moved, to + (4 * (place[i] % 128)), Moved(BitConverter.ToInt32(file, from + (4 * (i % 128)))));
+        }
+
+        return moved;
+    }
+
+    /// <summary>The same file, but every stream of one size claims another.</summary>
+    public static byte[] Claim(byte[] file, int size, int claimed)
+    {
+        foreach (var entry in Entries(file, Table(file)).Where(entry => file[entry + 66] == 2 && BitConverter.ToInt32(file, entry + 120) == size).ToList())
+        {
+            Put32(file, entry + 120, claimed);
+        }
+
+        return file;
+    }
+
+    private static (int[] Sectors, Func<int, int> Next) Table(byte[] file)
+    {
+        var count = BitConverter.ToInt32(file, 44);
+        if (count > 109)
+        {
+            throw new ArgumentOutOfRangeException(nameof(file));
+        }
+
+        var sectors = Enumerable.Range(0, count).Select(i => BitConverter.ToInt32(file, 76 + (4 * i))).ToArray();
+        return (sectors, sector => BitConverter.ToInt32(file, (512 * (sectors[sector / 128] + 1)) + (4 * (sector % 128))));
+    }
+
+    private static IEnumerable<int> Entries(byte[] file, (int[] Sectors, Func<int, int> Next) table)
+    {
+        for (var sector = BitConverter.ToInt32(file, 48); sector >= 0; sector = table.Next(sector))
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                yield return (512 * (sector + 1)) + (128 * i);
+            }
+        }
+    }
 }

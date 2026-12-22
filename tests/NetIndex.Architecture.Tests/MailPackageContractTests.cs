@@ -24,9 +24,7 @@ public class MailPackageContractTests
     // file (ResolveExternalReference), or to the RTF converter (BodyHtml).
     private static readonly string[] AllowedMsgReaderMembers =
     [
-        "Message..ctor", "Message.get_BodyText", "Message.get_Id", "Message.get_Sender", "Message.get_SenderRepresenting",
-        "Message.get_SentOn", "Message.get_Subject", "Sender.get_DisplayName", "Sender.get_Email",
-        "SenderRepresenting.get_DisplayName", "SenderRepresenting.get_Email",
+        "Message..ctor", "Message.get_BodyText", "Message.get_Id", "Message.get_SentOn", "Message.get_Subject",
     ];
 
     [Fact]
@@ -77,6 +75,11 @@ public class MailPackageContractTests
         var constructors = MsgReaderMembers(metadata).Where(m => m.Value == "Message..ctor").Select(m => m.Key).ToArray();
         var constructor = Assert.Single(constructors);
 
+        // A type of our own that derives from the library's could call the constructor with anything.
+        Assert.DoesNotContain(metadata.TypeDefinitions.Select(t => metadata.GetTypeDefinition(t).BaseType), t => IsFromMsgReader(metadata, t));
+
+        // Every use of the constructor counts, not only "new": a method that calls, wraps or looks it up.
+        var token = BitConverter.GetBytes(MetadataTokens.GetToken(constructor));
         var calls = new List<(string Method, byte[] Before)>();
         foreach (var handle in metadata.MethodDefinitions)
         {
@@ -87,12 +90,11 @@ public class MailPackageContractTests
             }
 
             var code = file.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
-            byte[] open = [(byte)OpCodes.Newobj.Value, .. BitConverter.GetBytes(MetadataTokens.GetToken(constructor))];
-            for (var at = code.AsSpan().IndexOf(open); at >= 0;)
+            for (var at = code.AsSpan().IndexOf(token); at >= 0;)
             {
                 var type = metadata.GetTypeDefinition(method.GetDeclaringType());
-                calls.Add(($"{metadata.GetString(type.Name)}.{metadata.GetString(method.Name)}", code[Math.Max(0, at - 4)..at]));
-                var next = code.AsSpan(at + 1).IndexOf(open);
+                calls.Add(($"{metadata.GetString(type.Name)}.{metadata.GetString(method.Name)}", code[Math.Max(0, at - 5)..at]));
+                var next = code.AsSpan(at + 1).IndexOf(token);
                 at = next < 0 ? -1 : at + 1 + next;
             }
         }
@@ -101,7 +103,7 @@ public class MailPackageContractTests
         Assert.Equal("MsgReaderGateway.Open", call.Method);
 
         // new Message(message, verifySignature: false, FileAccess.Read, leaveStreamOpen: false)
-        byte[] arguments = [(byte)OpCodes.Ldarg_0.Value, (byte)OpCodes.Ldc_I4_0.Value, (byte)OpCodes.Ldc_I4_1.Value, (byte)OpCodes.Ldc_I4_0.Value];
+        byte[] arguments = [(byte)OpCodes.Ldarg_0.Value, (byte)OpCodes.Ldc_I4_0.Value, (byte)OpCodes.Ldc_I4_1.Value, (byte)OpCodes.Ldc_I4_0.Value, (byte)OpCodes.Newobj.Value];
         Assert.Equal(arguments, call.Before);
         var signature = metadata.GetMemberReference(constructor).DecodeMethodSignature(new TypeNames(), null);
         Assert.Equal("Stream, Boolean, FileAccess, Boolean", string.Join(", ", signature.ParameterTypes));
@@ -110,10 +112,15 @@ public class MailPackageContractTests
     [Fact]
     public void MsgReader_IsUsedByNoOtherPackage()
     {
-        var users = Directory.EnumerateFiles(Path.Combine(FindRepoRoot(), "src"), "*.csproj", SearchOption.AllDirectories)
-            .Where(path => XDocument.Load(path).Descendants("PackageReference").Any(e => e.Attribute("Include")?.Value == "MsgReader"))
-            .Select(Path.GetFileNameWithoutExtension);
+        // By what each assembly refers to: a project can use the library without naming its package.
+        var assemblies = Directory.EnumerateFiles(AppContext.BaseDirectory, "NetIndex.*.dll")
+            .Where(path => !Path.GetFileNameWithoutExtension(path).EndsWith(".Tests", StringComparison.Ordinal))
+            .Select(path => Assembly.Load(Path.GetFileNameWithoutExtension(path))).ToArray();
+        var users = assemblies.Where(a => a.GetReferencedAssemblies().Any(r => r.Name == "MsgReader")).Select(a => a.GetName().Name);
 
+        // All of them, except the package that only reserves the name and has no assembly.
+        var projects = Directory.EnumerateFiles(Path.Combine(FindRepoRoot(), "src"), "*.csproj", SearchOption.AllDirectories);
+        Assert.Equal(projects.Select(Path.GetFileNameWithoutExtension).Where(name => name != "NetIndex").Order(StringComparer.Ordinal), assemblies.Select(a => a.GetName().Name).Order(StringComparer.Ordinal));
         Assert.Equal([PackageName], users);
     }
 
@@ -167,21 +174,25 @@ public class MailPackageContractTests
                 continue;
             }
 
-            var type = metadata.GetTypeReference((TypeReferenceHandle)member.Parent);
-            var outer = type;
-            while (outer.ResolutionScope.Kind == HandleKind.TypeReference)
+            if (IsFromMsgReader(metadata, member.Parent))
             {
-                outer = metadata.GetTypeReference((TypeReferenceHandle)outer.ResolutionScope);
-            }
-
-            if (outer.ResolutionScope.Kind == HandleKind.AssemblyReference
-                && metadata.GetString(metadata.GetAssemblyReference((AssemblyReferenceHandle)outer.ResolutionScope).Name) == "MsgReader")
-            {
+                var type = metadata.GetTypeReference((TypeReferenceHandle)member.Parent);
                 members[handle] = $"{metadata.GetString(type.Name)}.{metadata.GetString(member.Name)}";
             }
         }
 
         return members;
+    }
+
+    private static bool IsFromMsgReader(MetadataReader metadata, EntityHandle type)
+    {
+        while (type.Kind == HandleKind.TypeReference)
+        {
+            type = metadata.GetTypeReference((TypeReferenceHandle)type).ResolutionScope;
+        }
+
+        return type.Kind == HandleKind.AssemblyReference
+            && metadata.GetString(metadata.GetAssemblyReference((AssemblyReferenceHandle)type).Name) == "MsgReader";
     }
 
     private static string ProjectDirectory() => Path.Combine(FindRepoRoot(), "src", "Ingestion", PackageName);

@@ -31,7 +31,8 @@ await foreach (var result in services.GetRequiredService<MailAttachmentLoader>()
 
 - **Body:** the plain text when it has any, otherwise the HTML reduced to text, for `.msg` then the RTF. In HTML, scripts, styles, the head, comments, pictures, and elements hidden by the `hidden` attribute, `display:none` or `visibility:hidden` are dropped; a link keeps its address in brackets, except for scripts, embedded data and places on the same page. Other ways to hide text (white on white, tiny fonts, style sheets) are not recognised: treat the content as untrusted text.
 - **Line breaks** of the plain text are kept as sent. Mail that marks its lines as flowed (`format=flowed`) is not joined up again.
-- **Metadata holds names and mail addresses** of the sender and the recipients in To and Cc, under the `mail_*` keys (`MailMetadataKeys`). Whatever copies a document's metadata, onto chunks or into a log, copies personal data. The content holds none of it by itself, apart from what people wrote. Blind-copy recipients are never read.
+- **Characters nobody sees** are removed from the body, the subject and names: controls, zero-width spaces, Unicode tag characters, and the ones that reverse the direction of text. Joiners and direction marks that some scripts need stay.
+- **Metadata holds names and mail addresses** of the sender and the recipients in To and Cc, under the `mail_*` keys (`MailMetadataKeys`). Whatever copies a document's metadata, onto chunks or into a log, copies personal data. The content holds none of it by itself, apart from what people wrote. Blind-copy recipients are never read. In the flat metadata `mail_to` and `mail_cc` are one text each, `; ` between people, a name in quotes when it holds a separator or looks like an address, and end at the last person who fits in 65,536 characters. To decide anything by address, use `TypedMetadata`. All of it is what the sender wrote: nobody checked it.
 - **Places:** `"2"` is the second attachment of the file, `"3/1"` the first attachment of the mail attached third. Skipped parts count.
 
 ## Limits
@@ -49,7 +50,7 @@ All in `MailLoaderOptions`.
 
 A mail attached as it is (`message/rfc822`), not as an encoded file, has no size of its own; what is attached to it is measured.
 
-Fixed bounds behind them, each over the whole file: 50,000 parts or recipient entries, 250,000 header lines, 16 MiB of headers, 4 MiB of senders and recipients (`TooLarge`); attached mail files that unpack to more than the file size limit in total (skipped, `too-large`); 10,000 recipients per field (the rest are left out); 65,536 characters for the subject or a name (cut); HTML or RTF of more than ten times the body limit, or with more than 10,000 elements open at once (cut, flag `truncated`).
+Fixed bounds behind them, each over the whole file: 50,000 parts or recipient entries, 250,000 header lines, 16 MiB of headers, 4 MiB of senders and recipients (`TooLarge`); attached mail files that unpack to more than the file size limit in total (skipped, `too-large`); as many characters of body text, and bytes of unpacked RTF, as the file size limit has bytes (cut, flag `truncated`); 10,000 recipients per field (the rest are left out); 65,536 characters for the subject or a name (cut); HTML or RTF of more than ten times the body limit, or with more than 10,000 elements open at once (cut, flag `truncated`).
 
 ## What is skipped, and what is flagged
 
@@ -58,7 +59,7 @@ A part without a document is listed in `Skipped` with its name and a reason (`Re
 | Flag | Meaning |
 |---|---|
 | `encrypted` | Not decrypted (S/MIME, PGP, Microsoft rights protection). Only the headers and the subject were read, and any readable text around a PGP block. |
-| `signed` | A signature is present. **It was not checked.** |
+| `signed` | The mail says that it is signed. **The signature was not checked.** |
 | `opaque-signed` | The message is wrapped in its signature and was not unwrapped. Only the headers and the subject were read. |
 | `truncated` | The body was longer than the limit. |
 | `incomplete` | The file ends before the message does, or a part of it has no end. A mail of a single text part has no end mark, so a cut in its text cannot be noticed. |

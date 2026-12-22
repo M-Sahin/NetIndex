@@ -33,6 +33,8 @@ internal sealed class MailReadContext(MailLoaderOptions options, Uri? sourceUri,
     private long _addressBytes;
     private int _attachments;
     private long _attachedFileBytes;
+    private long _bodyCharacters;
+    private long _unpackedBytes;
 
     public MailLoaderOptions Options { get; } = options;
 
@@ -42,8 +44,28 @@ internal sealed class MailReadContext(MailLoaderOptions options, Uri? sourceUri,
 
     public CancellationToken CancellationToken { get; } = cancellationToken;
 
-    /// <summary>Guards the file's bytes: attachments of one file read through the same stream.</summary>
+    /// <summary>Guards the bytes of an <c>.eml</c>: its attachments are read through one stream.</summary>
     public object Gate { get; } = new();
+
+    /// <summary>
+    /// Gets how long the next message's body may be. All bodies of one file together are no longer than the file may be:
+    /// a compressed body can be many times larger than what it takes in the file.
+    /// </summary>
+    public int BodyLimit => (int)Math.Clamp(Math.Max(Options.MaxFileSizeBytes, Options.MaxBodyCharacters) - _bodyCharacters, 0, Options.MaxBodyCharacters);
+
+    /// <summary>Gets how many bytes the next compressed body may unpack to; the same rule.</summary>
+    public int UnpackedLimit
+    {
+        get
+        {
+            var one = Math.Min(HtmlReducer.InputLimit(Options.MaxBodyCharacters), int.MaxValue / 4);
+            return (int)Math.Clamp(Math.Max(Options.MaxFileSizeBytes, one) - _unpackedBytes, 0, one);
+        }
+    }
+
+    public void CountBody(int characters) => _bodyCharacters += characters;
+
+    public void CountUnpacked(int bytes) => _unpackedBytes += bytes;
 
     public void CountEntity()
     {

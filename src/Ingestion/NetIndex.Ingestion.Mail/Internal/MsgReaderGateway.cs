@@ -8,7 +8,6 @@ namespace NetIndex.Ingestion.Mail.Internal;
 /// <summary>What MsgReader reads for us from one message.</summary>
 internal sealed record OutlookFields(
     string? Subject,
-    MailParticipant? Sender,
     DateTimeOffset? SentAt,
     string? MessageId,
     string? PlainBody,
@@ -38,9 +37,8 @@ internal static class MsgReaderGateway
     private const ulong NoDate = 0x0CB34557A3DD4000;
     private static readonly ulong LastDate = (ulong)DateTime.SpecifyKind(DateTime.MaxValue.AddDays(-2), DateTimeKind.Utc).ToFileTimeUtc();
 
-    // Message class, subject; name, address type, address and SMTP address of the author and of who sent for them; message id.
-    private static readonly ushort[] TextFields =
-        [0x001A, 0x0037, 0x0042, 0x0064, 0x0065, 0x5D02, 0x0C1A, 0x0C1E, 0x0C1F, 0x5D01, 0x1035];
+    // Message class, subject, message id.
+    private static readonly ushort[] TextFields = [0x001A, 0x0037, 0x1035];
 
     /// <summary>Opens a message without checking the certificate it may be signed with.</summary>
     public static MsgReaderMessage Open(Stream message) => new(message, verifySignature: false);
@@ -52,11 +50,8 @@ internal static class MsgReaderGateway
     {
         using var file = Extract(properties, maxBodyBytes, out var bodyCut);
         using var message = Open(file);
-        var author = Participant(message.SenderRepresenting?.DisplayName, message.SenderRepresenting?.Email);
-        var sender = Participant(message.Sender?.DisplayName, message.Sender?.Email);
         return new OutlookFields(
             FieldText.Field(message.Subject),
-            author is null || (author.Address is null && author.Name == sender?.Name) ? sender : author,
             message.SentOn is { } sent && sent != default ? sent.ToUniversalTime() : null,
             FieldText.MessageId(message.Id),
             message.BodyText,
@@ -119,8 +114,4 @@ internal static class MsgReaderGateway
         using var stream = storage.CreateStream(name);
         stream.Write(bytes);
     }
-
-    // An address inside an Exchange organisation ("/O=...") is of no use outside it.
-    private static MailParticipant? Participant(string? name, string? address)
-        => EmlReader.ParticipantOf(name, address?.Contains('@') == true ? address : null);
 }

@@ -1,27 +1,25 @@
 using System.Text;
-using OpenMcdf;
 
 namespace NetIndex.Ingestion.Mail.Internal;
 
-/// <summary>Reads Outlook message files: OpenMcdf for the structure, MsgReader for a message's own fields.</summary>
+/// <summary>Reads Outlook message files: the structure itself, and MsgReader for a message's own fields.</summary>
 internal sealed class OutlookReader
 {
     private const string RecipientPrefix = "__recip_version1.0_#";
     private const string AttachmentPrefix = "__attach_version1.0_#";
     private const int MaxTransportHeaderBytes = 512 * 1024;
 
-    private readonly Storage _storage;
+    private readonly CompoundFile.Folder _folder;
     private readonly OutlookProperties _properties;
     private readonly MailDraft _draft;
-    private readonly bool _cut;
     private readonly int _bodyLimit;
+    private (string? Html, bool Cut)? _rtf;
 
-    private OutlookReader(Storage storage, int headerSize, int? codePage, bool cut, MailDraft draft)
+    private OutlookReader(CompoundFile.Folder folder, int headerSize, int? codePage, MailDraft draft)
     {
-        _storage = storage;
-        _properties = new OutlookProperties(storage, headerSize, codePage);
+        _folder = folder;
+        _properties = new OutlookProperties(folder, headerSize, codePage, draft.Context.CancellationToken);
         _draft = draft;
-        _cut = cut;
         _bodyLimit = draft.Context.Options.MaxBodyCharacters;
     }
 
@@ -30,14 +28,13 @@ internal sealed class OutlookReader
     /// <summary>Reads a whole <c>.msg</c> file.</summary>
     public static void ReadFile(byte[] file, MailDraft draft)
     {
-        // Not disposed: attachments read from it later. It is memory only.
-        var root = RootStorage.Open(CompoundFileGuard.Open(file, out var cut), StorageModeFlags.LeaveOpen);
-        if (cut)
+        var opened = CompoundFile.Open(file, draft.Context.CancellationToken);
+        if (opened.IsCut)
         {
             draft.Flags |= MailFlags.Incomplete;
         }
 
-        new OutlookReader(root, OutlookProperties.FileHeaderSize, null, cut, draft).Read();
+        new OutlookReader(opened.Root, OutlookProperties.FileHeaderSize, null, draft).Read();
     }
 
     private void Read()
@@ -80,13 +77,12 @@ internal sealed class OutlookReader
     private (List<OutlookProperties> Recipients, List<OutlookProperties> Attachments) Items()
     {
         var names = new List<string>();
-        foreach (var entry in _storage.EnumerateEntries())
+        foreach (var name in _folder.FolderNames)
         {
-            if (entry.Type == EntryType.Storage
-                && (entry.Name.StartsWith(RecipientPrefix, StringComparison.OrdinalIgnoreCase) || entry.Name.StartsWith(AttachmentPrefix, StringComparison.OrdinalIgnoreCase)))
+            if (name.StartsWith(RecipientPrefix, StringComparison.OrdinalIgnoreCase) || name.StartsWith(AttachmentPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 Context.CountEntity();
-                names.Add(entry.Name);
+                names.Add(name);
             }
         }
 
@@ -97,7 +93,7 @@ internal sealed class OutlookReader
         foreach (var name in names)
         {
             Context.CancellationToken.ThrowIfCancellationRequested();
-            var item = new OutlookProperties(_storage.OpenStorage(name), OutlookProperties.ItemHeaderSize, _properties.CodePage);
+            var item = new OutlookProperties(_folder.Open(name)!, OutlookProperties.ItemHeaderSize, _properties.CodePage, Context.CancellationToken);
             (name.StartsWith(RecipientPrefix, StringComparison.OrdinalIgnoreCase) ? recipients : attachments).Add(item);
         }
 
@@ -107,12 +103,13 @@ internal sealed class OutlookReader
     private MailMetadata ReadFields(OutlookFields fields, List<OutlookProperties> recipients)
     {
         var inReplyTo = FieldText.MessageId(_properties.Text(0x1042));
+        var sender = Sender();
         var to = Recipients(recipients, 1, 0x0E04);
         var cc = Recipients(recipients, 2, 0x0E03);
 
         // What Outlook did not keep, or keeps as an address inside an Exchange organisation, the original headers may tell.
         MailMetadata? headers = null;
-        if (fields.MessageId is null || inReplyTo is null || fields.SentAt is null || fields.Sender?.Address is null || NoAddress(to) || NoAddress(cc))
+        if (fields.MessageId is null || inReplyTo is null || fields.SentAt is null || sender?.Address is null || NoAddress(to) || NoAddress(cc))
         {
             headers = ReadTransportHeaders();
         }
@@ -120,7 +117,7 @@ internal sealed class OutlookReader
         return new MailMetadata
         {
             Subject = fields.Subject,
-            Sender = fields.Sender?.Address is null && headers?.Sender?.Address is not null ? headers.Sender : fields.Sender ?? headers?.Sender,
+            Sender = sender?.Address is null && headers?.Sender?.Address is not null ? headers.Sender : sender ?? headers?.Sender,
             SentAt = fields.SentAt ?? headers?.SentAt,
             MessageId = fields.MessageId ?? headers?.MessageId,
             InReplyTo = inReplyTo ?? headers?.InReplyTo,
@@ -128,6 +125,18 @@ internal sealed class OutlookReader
             Cc = NoAddress(cc) && headers?.Cc.Count > 0 ? headers.Cc : cc,
         };
     }
+
+    /// <summary>The author; when the file names none, whoever sent it for them.</summary>
+    private MailParticipant? Sender()
+    {
+        var author = Participant(_properties.Text(0x0042), _properties.Text(0x5D02), _properties.Text(0x0065));
+        var sender = Participant(_properties.Text(0x0C1A), _properties.Text(0x5D01), _properties.Text(0x0C1F));
+        return author is null || (author.Address is null && author.Name == sender?.Name) ? sender : author;
+    }
+
+    // An address inside an Exchange organisation ("/O=...") is of no use outside it.
+    private static MailParticipant? Participant(string? name, string? smtp, string? address)
+        => EmlReader.ParticipantOf(name, new[] { smtp, address }.FirstOrDefault(a => a?.Contains('@') == true));
 
     private static bool NoAddress(List<MailParticipant> participants) => participants.All(p => p.Address is null);
 
@@ -151,9 +160,7 @@ internal sealed class OutlookReader
                 continue;
             }
 
-            var address = recipient.Text(0x39FE) ?? recipient.Text(0x3003);
-            var name = recipient.Text(0x3001) ?? recipient.Text(0x5FF6);
-            if (EmlReader.ParticipantOf(name, address?.Contains('@') == true ? address : null) is { } participant)
+            if (Participant(recipient.Text(0x3001) ?? recipient.Text(0x5FF6), recipient.Text(0x39FE), recipient.Text(0x3003)) is { } participant)
             {
                 found.Add(participant);
                 if (found.Count == EmlReader.MaxParticipants)
@@ -241,15 +248,16 @@ internal sealed class OutlookReader
 
     private string? ReadRtf(out bool cut)
     {
-        var limit = (int)Math.Min(HtmlReducer.InputLimit(_bodyLimit), int.MaxValue / 2);
-        if (_properties.Bytes(0x1009, limit, out cut) is not { Length: > 0 } compressed)
+        if (_rtf is null)
         {
-            return null;
+            var limit = (int)Math.Min(HtmlReducer.InputLimit(_bodyLimit), int.MaxValue / 2);
+            var cutInside = false;
+            var html = _properties.Bytes(0x1009, limit, out cut) is { Length: > 0 } compressed ? RtfReducer.ToHtml(compressed, Context, out cutInside) : null;
+            _rtf = (html, cut || cutInside);
         }
 
-        var html = RtfReducer.ToHtml(compressed, _bodyLimit, Context.CancellationToken, out var cutInside);
-        cut |= cutInside;
-        return html;
+        (var result, cut) = _rtf.Value;
+        return result;
     }
 
     /// <summary>
@@ -257,7 +265,7 @@ internal sealed class OutlookReader
     /// </summary>
     private bool TryReadProtected(OutlookProperties attachment)
     {
-        var size = attachment.Size(0x3701) ?? 0;
+        var size = attachment.Content(0x3701)?.Length ?? 0;
         if (attachment.Bytes(0x3701, CmsContent.Needed, out _) is not { Length: > 0 } start)
         {
             return false;
@@ -329,27 +337,20 @@ internal sealed class OutlookReader
         => part.ContentType?.Split(';')[0].Trim().ToLowerInvariant() is "application/pkcs7-mime" or "application/x-pkcs7-mime"
             || string.Equals(part.RawName, "smime.p7m", StringComparison.OrdinalIgnoreCase);
 
-    private void ReadEmbedded(Storage message, MailDraft inner)
-        => new OutlookReader(message, OutlookProperties.EmbeddedHeaderSize, _properties.CodePage, _cut, inner).Read();
+    private void ReadEmbedded(CompoundFile.Folder message, MailDraft inner)
+        => new OutlookReader(message, OutlookProperties.EmbeddedHeaderSize, _properties.CodePage, inner).Read();
 
     private SourcePart Part(OutlookProperties attachment)
     {
-        var size = attachment.Size(0x3701);
+        var content = attachment.Content(0x3701);
         return new SourcePart
         {
             RawName = attachment.Text(0x3707) ?? attachment.Text(0x3704) ?? attachment.Text(0x3001),
             ContentType = attachment.Text(0x370E),
-            Measure = limit => size is null || (_cut && size <= limit && attachment.Bytes(0x3701, (int)size, out _) is null)
+            Measure = limit => content is null || (content.Length <= limit && !content.IsWhole)
                 ? throw MailFailure.Malformed("The attachment's bytes are not in the file.")
-                : size.Value,
-            Read = () =>
-            {
-                // All attachments read through one stream over the file, so one at a time.
-                lock (Context.Gate)
-                {
-                    return attachment.Bytes(0x3701, (int)(size ?? 0), out _) ?? [];
-                }
-            },
+                : content.Length,
+            Read = () => content?.Read((int)content.Length) ?? [],
         };
     }
 

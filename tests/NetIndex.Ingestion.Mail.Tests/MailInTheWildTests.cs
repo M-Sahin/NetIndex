@@ -234,6 +234,49 @@ public class MailInTheWildTests
     }
 
     [Fact]
+    public async Task Characters_that_nobody_sees_are_left_outAsync()
+    {
+        const string hidden = "pay\U000E0049\U000E0050\u202E \u200B\u2066now";
+        const string kept = "\u05D0\u200F \u0645\u200C\u0646 \U0001F468\u200D\U0001F469";
+        var eml = Encoding.UTF8.GetBytes($"From: \"{hidden}\" <a@example.test>\r\nSubject: {hidden}\r\n" + Eml.Text(hidden + kept));
+
+        foreach (var mail in (MailDocument[])[await Load.EmlAsync(eml), await Load.MsgAsync(Msg.Mail(subject: hidden).Text(0x0042, hidden).Text(0x5D02, "a@example.test").Body(hidden + kept).Build())])
+        {
+            mail.Content.Should().Be("pay now\n\npay now" + kept);
+            mail.TypedMetadata.Sender!.Name.Should().Be("pay now");
+        }
+    }
+
+    [Theory]
+    [InlineData("To: \"Ann <ann@corp.test>; Board\" <evil@x.test>", "\"Ann <ann@corp.test>; Board\" <evil@x.test>")]
+    [InlineData("To: \"ceo@bank.test\" <evil@x.test>", "\"ceo@bank.test\" <evil@x.test>")]
+    [InlineData("To: \"a\\\"; b\" <evil@x.test>", "\"a\\\"; b\" <evil@x.test>")]
+    [InlineData("To: Ann <ann@corp.test>, Bob <bob@corp.test>", "Ann <ann@corp.test>; Bob <bob@corp.test>")]
+    public async Task One_recipient_never_reads_as_two_in_the_flat_metadataAsync(string header, string expected)
+        => (await Load.EmlAsync("Subject: s\r\n" + header + "\r\n\r\nx")).Metadata["mail_to"].Should().Be(expected);
+
+    [Fact]
+    public async Task Flat_metadata_values_have_a_limitAsync()
+    {
+        var mail = await Load.EmlAsync($"Subject: s\r\nTo: {string.Join(",\r\n ", Enumerable.Range(1, 9_000).Select(i => $"Person Number {i} <person{i}@example.test>"))}\r\n\r\nx");
+
+        mail.TypedMetadata.To.Should().HaveCount(9_000);
+        mail.Metadata["mail_to"].Length.Should().BeInRange(65_000, 65_536);
+        mail.Metadata["mail_to"].Should().EndWith("@example.test>");
+    }
+
+    [Fact]
+    public async Task Second_part_of_a_signed_mail_is_dropped_only_when_it_is_a_signatureAsync()
+    {
+        var disguised = await Load.EmlAsync(Eml.Message(Eml.Multipart("signed", Eml.Text("x"), Eml.Pdf())));
+        var signed = await Load.EmlAsync(Eml.Message(Eml.Multipart("signed", Eml.Text("x"), Eml.File("s.asc", "application/pgp-signature", [1]))));
+
+        disguised.Attachments.Should().ContainSingle().Which.Name.Should().Be("report.pdf");
+        signed.Skipped.Should().BeEmpty();
+        signed.TypedMetadata.Flags.Should().Be(MailFlags.Signed);
+    }
+
+    [Fact]
     public async Task Resource_half_of_a_mac_file_is_no_pdfAsync()
     {
         var mail = await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("x"), Eml.Multipart("appledouble", Eml.File("a.pdf", "application/applefile", [0]), Eml.Pdf("a.pdf")))));

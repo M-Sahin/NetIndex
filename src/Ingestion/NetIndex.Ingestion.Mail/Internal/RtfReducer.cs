@@ -7,10 +7,12 @@ namespace NetIndex.Ingestion.Mail.Internal;
 internal static class RtfReducer
 {
     /// <summary>Returns the HTML, and whether something was left out of it.</summary>
-    public static string ToHtml(ReadOnlySpan<byte> compressed, int bodyLimit, CancellationToken cancellationToken, out bool cut)
+    public static string ToHtml(ReadOnlySpan<byte> compressed, MailReadContext context, out bool cut)
     {
-        var limit = (int)Math.Min(HtmlReducer.InputLimit(bodyLimit), int.MaxValue / 4);
+        var cancellationToken = context.CancellationToken;
+        var limit = context.UnpackedLimit;
         var rtf = RtfDecompressor.Decompress(compressed, limit, out cut);
+        context.CountUnpacked(rtf.Length);
 
         // RTF is ASCII; other characters are escaped, and the converter reads their code page from the RTF itself.
         using var reader = new CappedReader(new StreamReader(new MemoryStream(rtf), Encoding.Latin1), limit, cancellationToken);

@@ -58,7 +58,7 @@ internal sealed class MailDraft
         _place = place;
         _level = level;
         MimeDepth = mimeDepth;
-        Body = new BodyText(context.Options.MaxBodyCharacters);
+        Body = new BodyText(context.BodyLimit);
     }
 
     public MailReadContext Context => _context;
@@ -196,6 +196,7 @@ internal sealed class MailDraft
 
         var fields = Fields with { Flags = Flags };
         var body = Body.ToString();
+        _context.CountBody(body.Length);
         var subject = _context.Options.IncludeSubjectInContent ? fields.Subject : null;
         var content = subject is null ? body : body.Length == 0 ? subject : $"{subject}\n\n{body}";
         return new MailDocument(
@@ -246,8 +247,8 @@ internal sealed class MailDraft
 
         Set(MailMetadataKeys.Subject, fields.Subject);
         Set(MailMetadataKeys.Sender, fields.Sender?.ToString());
-        Set(MailMetadataKeys.To, string.Join("; ", fields.To));
-        Set(MailMetadataKeys.Cc, string.Join("; ", fields.Cc));
+        Set(MailMetadataKeys.To, Joined(fields.To));
+        Set(MailMetadataKeys.Cc, Joined(fields.Cc));
         Set(MailMetadataKeys.SentAt, fields.SentAt?.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture));
         Set(MailMetadataKeys.MessageId, fields.MessageId);
         Set(MailMetadataKeys.InReplyTo, fields.InReplyTo);
@@ -261,6 +262,24 @@ internal sealed class MailDraft
         }
 
         return metadata;
+    }
+
+    /// <summary>The people in one value, as far as they fit. A store may keep it once per chunk.</summary>
+    private static string Joined(IReadOnlyList<MailParticipant> participants)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (var participant in participants)
+        {
+            var next = participant.ToString();
+            if (text.Length + next.Length > FieldText.MaxFieldLength)
+            {
+                break;
+            }
+
+            text.Append(text.Length > 0 ? "; " : string.Empty).Append(next);
+        }
+
+        return text.ToString();
     }
 
     private static string FlagNames(MailFlags flags)

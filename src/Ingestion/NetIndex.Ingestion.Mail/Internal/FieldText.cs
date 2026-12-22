@@ -8,7 +8,7 @@ internal static class FieldText
 {
     public const string Unnamed = "unnamed";
     private const int MaxFileNameLength = 255;
-    private const int MaxFieldLength = 65_536;
+    public const int MaxFieldLength = 65_536;
 
     /// <summary>One line without control characters or runs of white space; <see langword="null"/> when nothing is left.</summary>
     public static string? Clean(string? value)
@@ -30,8 +30,9 @@ internal static class FieldText
             }
 
             var pair = char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]);
-            if (char.IsControl(c) || (char.IsSurrogate(c) && !pair) || c is '\uFEFF' or '\uFFFE' or '\uFFFF')
+            if (char.IsControl(c) || (char.IsSurrogate(c) && !pair) || IsInvisible(pair ? char.ConvertToUtf32(c, value[i + 1]) : c))
             {
+                i += pair ? 1 : 0;
                 continue;
             }
 
@@ -50,6 +51,13 @@ internal static class FieldText
 
         return text.Length == 0 ? null : text.ToString();
     }
+
+    /// <summary>
+    /// Whether a character shows nothing and can only mislead: it reverses the text around it, or carries a message that
+    /// a program reads and a person does not see. Joiners and direction marks stay; some scripts need them.
+    /// </summary>
+    public static bool IsInvisible(int character) => character
+        is 0x200B or (>= 0x202A and <= 0x202E) or (>= 0x2060 and <= 0x206F) or 0xFEFF or 0xFFFE or 0xFFFF or (>= 0xE0000 and <= 0xE0FFF);
 
     /// <summary>As <see cref="Clean"/>, cut to 65,536 characters. The subject goes into the content.</summary>
     public static string? Field(string? value) => Clean(value) is { } text ? Cut(text, MaxFieldLength) : null;

@@ -4,7 +4,8 @@ namespace NetIndex.Ingestion.Mail.Internal;
 
 /// <summary>
 /// Collects a message's body text, cleaned, up to a limit: lines end in <c>\n</c> and have no trailing space, the text
-/// starts and ends with a visible character, and it holds nothing a database refuses (NUL, controls, lone surrogates).
+/// starts and ends with a visible character, and it holds nothing a database refuses (NUL, controls, lone surrogates)
+/// or a reader cannot see (<see cref="FieldText.IsInvisible"/>).
 /// </summary>
 internal sealed class BodyText(int limit)
 {
@@ -129,7 +130,7 @@ internal sealed class BodyText(int limit)
 
         if (char.IsLowSurrogate(c))
         {
-            if (high != default)
+            if (high != default && !FieldText.IsInvisible(char.ConvertToUtf32(high, c)))
             {
                 Write(high, c);
             }
@@ -157,7 +158,7 @@ internal sealed class BodyText(int limit)
                 _spaces.Append(c);
             }
         }
-        else if (!char.IsControl(c) && c is not ('\uFEFF' or '\uFFFE' or '\uFFFF'))
+        else if (!char.IsControl(c) && !FieldText.IsInvisible(c))
         {
             Write(c, default);
         }
