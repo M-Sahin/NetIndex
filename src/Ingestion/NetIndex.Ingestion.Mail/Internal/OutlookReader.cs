@@ -1,0 +1,358 @@
+using System.Text;
+using OpenMcdf;
+
+namespace NetIndex.Ingestion.Mail.Internal;
+
+/// <summary>Reads Outlook message files: OpenMcdf for the structure, MsgReader for a message's own fields.</summary>
+internal sealed class OutlookReader
+{
+    private const string RecipientPrefix = "__recip_version1.0_#";
+    private const string AttachmentPrefix = "__attach_version1.0_#";
+    private const int MaxTransportHeaderBytes = 512 * 1024;
+    private const int MaxDisplayRecipients = 10_000;
+
+    private readonly Storage _storage;
+    private readonly OutlookProperties _properties;
+    private readonly MailDraft _draft;
+    private readonly bool _cut;
+    private readonly int _bodyLimit;
+
+    private OutlookReader(Storage storage, int headerSize, int? codePage, bool cut, MailDraft draft)
+    {
+        _storage = storage;
+        _properties = new OutlookProperties(storage, headerSize, codePage);
+        _draft = draft;
+        _cut = cut;
+        _bodyLimit = draft.Context.Options.MaxBodyCharacters;
+    }
+
+    private MailReadContext Context => _draft.Context;
+
+    /// <summary>Reads a whole <c>.msg</c> file.</summary>
+    public static void ReadFile(byte[] file, MailDraft draft)
+    {
+        // Not disposed: attachments read from it later. It is memory only.
+        var root = RootStorage.Open(CompoundFileGuard.Open(file, out var cut), StorageModeFlags.LeaveOpen);
+        if (cut)
+        {
+            draft.Flags |= MailFlags.Incomplete;
+        }
+
+        new OutlookReader(root, OutlookProperties.FileHeaderSize, null, cut, draft).Read();
+    }
+
+    private void Read()
+    {
+        Context.CancellationToken.ThrowIfCancellationRequested();
+        var messageClass = _properties.Text(0x001A)?.Trim() ?? string.Empty;
+        if (!IsMail(messageClass))
+        {
+            throw MailFailure.UnsupportedContent("The Outlook file is not a mail but another kind of item, for example an appointment or a contact.");
+        }
+
+        var (recipients, attachments) = Items();
+        var fields = MsgReaderGateway.Read(_properties, (int)Math.Min((4L * _bodyLimit) + 65_536, int.MaxValue / 2));
+        _draft.Fields = ReadFields(fields, recipients);
+
+        if (!(IsClass(messageClass, "IPM.Note.SMIME") && attachments.Count == 1 && TryReadProtected(attachments[0])))
+        {
+            ReadBody(fields);
+            var pictures = new Lazy<HashSet<string>>(FindReferencedPictures);
+            foreach (var attachment in attachments)
+            {
+                AddAttachment(attachment, pictures);
+            }
+        }
+
+        if (_properties.Damaged)
+        {
+            _draft.Flags |= MailFlags.Incomplete;
+        }
+    }
+
+    // A message without a class is a mail by MS-OXCMSG; delivery reports are messages about a mail.
+    private static bool IsMail(string messageClass)
+        => messageClass.Length == 0 || IsClass(messageClass, "IPM.Note") || IsClass(messageClass, "REPORT.IPM.Note");
+
+    private static bool IsClass(string messageClass, string expected)
+        => messageClass.StartsWith(expected, StringComparison.OrdinalIgnoreCase)
+            && (messageClass.Length == expected.Length || messageClass[expected.Length] == '.');
+
+    private (List<OutlookProperties> Recipients, List<OutlookProperties> Attachments) Items()
+    {
+        var names = new List<string>();
+        foreach (var entry in _storage.EnumerateEntries())
+        {
+            if (entry.Type == EntryType.Storage
+                && (entry.Name.StartsWith(RecipientPrefix, StringComparison.OrdinalIgnoreCase) || entry.Name.StartsWith(AttachmentPrefix, StringComparison.OrdinalIgnoreCase)))
+            {
+                Context.CountEntity();
+                names.Add(entry.Name);
+            }
+        }
+
+        // The names end in a hexadecimal number of fixed width: their order is the order in the message.
+        names.Sort(StringComparer.OrdinalIgnoreCase);
+        var recipients = new List<OutlookProperties>();
+        var attachments = new List<OutlookProperties>();
+        foreach (var name in names)
+        {
+            Context.CancellationToken.ThrowIfCancellationRequested();
+            var item = new OutlookProperties(_storage.OpenStorage(name), OutlookProperties.ItemHeaderSize, _properties.CodePage);
+            (name.StartsWith(RecipientPrefix, StringComparison.OrdinalIgnoreCase) ? recipients : attachments).Add(item);
+        }
+
+        return (recipients, attachments);
+    }
+
+    private MailMetadata ReadFields(OutlookFields fields, List<OutlookProperties> recipients)
+    {
+        var inReplyTo = FieldText.MessageId(_properties.Text(0x1042));
+        MailMetadata? headers = null;
+        if (fields.MessageId is null || inReplyTo is null || fields.SentAt is null || fields.Sender is null)
+        {
+            headers = ReadTransportHeaders();
+        }
+
+        return new MailMetadata
+        {
+            Subject = fields.Subject,
+            Sender = fields.Sender ?? headers?.Sender,
+            SentAt = fields.SentAt ?? headers?.SentAt,
+            MessageId = fields.MessageId ?? headers?.MessageId,
+            InReplyTo = inReplyTo ?? headers?.InReplyTo,
+            To = Recipients(recipients, 1, 0x0E04),
+            Cc = Recipients(recipients, 2, 0x0E03),
+        };
+    }
+
+    /// <summary>The recipients of one kind. The kind for blind copies is asked for nowhere.</summary>
+    private List<MailParticipant> Recipients(List<OutlookProperties> recipients, int kind, ushort displayNames)
+    {
+        if (recipients.Count == 0)
+        {
+            return (_properties.Text(displayNames) ?? string.Empty).Split(';', MaxDisplayRecipients)
+                .Select(name => EmlReader.ParticipantOf(name, null)).OfType<MailParticipant>().ToList();
+        }
+
+        var found = new List<MailParticipant>();
+        foreach (var recipient in recipients)
+        {
+            // The upper bits say whether a copy was already delivered.
+            if ((recipient.Number(0x0C15) & 0xF) != kind)
+            {
+                continue;
+            }
+
+            var address = recipient.Text(0x39FE) ?? recipient.Text(0x3003);
+            var name = recipient.Text(0x3001) ?? recipient.Text(0x5FF6);
+            if (EmlReader.ParticipantOf(name, address?.Contains('@') == true ? address : null) is { } participant)
+            {
+                found.Add(participant);
+            }
+        }
+
+        return found;
+    }
+
+    private MailMetadata? ReadTransportHeaders()
+    {
+        if (_properties.Text(0x007D, MaxTransportHeaderBytes, strict: false, out _) is not { } text)
+        {
+            return null;
+        }
+
+        try
+        {
+            return EmlReader.ReadTransportHeaders(Encoding.UTF8.GetBytes(text.Trim() + "\r\n\r\n"), Context.CancellationToken);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    private void ReadBody(OutlookFields fields)
+    {
+        if (!string.IsNullOrWhiteSpace(fields.PlainBody))
+        {
+            Append(fields.PlainBody, html: false, fields.PlainBodyCut);
+        }
+
+        if (_draft.Body.IsEmpty && OpenHtml(out var cut) is { } html)
+        {
+            using (html)
+            {
+                Append(html, html: true, cut);
+            }
+        }
+
+        if (_draft.Body.IsEmpty && ReadRtf(out cut) is { } rtf)
+        {
+            Append(rtf, html: true, cut);
+        }
+
+        EmlBodyReader.ApplyInlinePgp(_draft);
+    }
+
+    private void Append(string text, bool html, bool cut)
+    {
+        using var reader = new StringReader(text);
+        Append(reader, html, cut);
+    }
+
+    private void Append(TextReader text, bool html, bool cut)
+    {
+        BodyReader.Read(text, html, _draft);
+        if (cut)
+        {
+            _draft.Body.Cut();
+        }
+    }
+
+    private TextReader? OpenHtml(out bool cut)
+    {
+        var limit = (int)Math.Min(2 * HtmlReducer.InputLimit(_bodyLimit), int.MaxValue / 2);
+        if (_properties.Bytes(0x1013, limit, out cut) is { } bytes)
+        {
+            return TextDecoding.Open(() => new MemoryStream(bytes, writable: false), MailCharsets.Find(_properties.Number(0x3FDE) ?? 0), html: true, Context.CancellationToken);
+        }
+
+        return _properties.Text(0x1013, limit, strict: true, out cut) is { } text ? new StringReader(text) : null;
+    }
+
+    private string? ReadRtf(out bool cut)
+    {
+        var limit = (int)Math.Min(HtmlReducer.InputLimit(_bodyLimit), int.MaxValue / 2);
+        if (_properties.Bytes(0x1009, limit, out cut) is not { Length: > 0 } compressed)
+        {
+            return null;
+        }
+
+        var html = RtfReducer.ToHtml(compressed, _bodyLimit, Context.CancellationToken, out var cutInside);
+        cut |= cutInside;
+        return html;
+    }
+
+    /// <summary>
+    /// Reads a signed or encrypted message. Outlook keeps it as one attachment that holds the original, as it was sent.
+    /// </summary>
+    private bool TryReadProtected(OutlookProperties attachment)
+    {
+        var size = attachment.Size(0x3701) ?? 0;
+        if (attachment.Bytes(0x3701, CmsContent.Needed, out _) is not { Length: > 0 } start)
+        {
+            return false;
+        }
+
+        switch (CmsContent.KindOf(start))
+        {
+            case CmsKind.Signed:
+                _draft.Flags |= MailFlags.OpaqueSigned;
+                _draft.Add(Part(attachment) with { Skip = MailSkipReason.Unsupported });
+                return true;
+            case CmsKind.Enveloped:
+                _draft.Flags |= MailFlags.Encrypted;
+                _draft.Add(Part(attachment) with { Skip = MailSkipReason.Encrypted });
+                return true;
+        }
+
+        // Text, then: the headers of a multipart/signed.
+        if (start[0] is < 0x20 or > 0x7E || size > Context.Options.MaxAttachmentSizeBytes)
+        {
+            return false;
+        }
+
+        Context.CountAttachedFile(size);
+        if (attachment.Bytes(0x3701, (int)size, out _) is not { } entity)
+        {
+            return false;
+        }
+
+        EmlReader.ReadEntity(entity, _draft);
+        return true;
+    }
+
+    private void AddAttachment(OutlookProperties attachment, Lazy<HashSet<string>> pictures)
+    {
+        var part = Part(attachment);
+        var method = attachment.Number(0x3705) ?? 1;
+        if (method is 2 or 3 or 4 or 7)
+        {
+            _draft.Add(part with { Skip = MailSkipReason.External });
+            return;
+        }
+
+        if (method == 6)
+        {
+            _draft.Add(part with { Skip = MailSkipReason.Unsupported, SkipDetail = "OLE object" });
+            return;
+        }
+
+        if (method == 5)
+        {
+            _draft.Add(attachment.Object(0x3701) is { } message
+                ? part with { ContentType = part.ContentType ?? "application/vnd.ms-outlook", ReadMessage = inner => ReadEmbedded(message, inner) }
+                : part with { Skip = MailSkipReason.Malformed });
+            return;
+        }
+
+        if (IsPicture(part) && (attachment.Flag(0x7FFE) || (attachment.Number(0x3714) & 4) == 4
+            || (attachment.Text(0x3712)?.Trim('<', '>', ' ') is { Length: > 0 } id && pictures.Value.Contains(id))))
+        {
+            _draft.InlineImages++;
+            return;
+        }
+
+        _draft.Add(part);
+    }
+
+    private void ReadEmbedded(Storage message, MailDraft inner)
+        => new OutlookReader(message, OutlookProperties.EmbeddedHeaderSize, _properties.CodePage, _cut, inner).Read();
+
+    private SourcePart Part(OutlookProperties attachment)
+    {
+        var size = attachment.Size(0x3701);
+        return new SourcePart
+        {
+            RawName = attachment.Text(0x3707) ?? attachment.Text(0x3704) ?? attachment.Text(0x3001),
+            ContentType = attachment.Text(0x370E),
+            Measure = limit => size is null || (_cut && size <= limit && attachment.Bytes(0x3701, (int)size, out _) is null)
+                ? throw MailFailure.Malformed("The attachment's bytes are not in the file.")
+                : size.Value,
+            Read = () =>
+            {
+                // All attachments read through one stream over the file, so one at a time.
+                lock (Context.Gate)
+                {
+                    return attachment.Bytes(0x3701, (int)(size ?? 0), out _) ?? [];
+                }
+            },
+        };
+    }
+
+    private static bool IsPicture(SourcePart part)
+        => part.ContentType?.TrimStart().StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true
+            || Path.GetExtension(FieldText.FullFileName(part.RawName)).ToLowerInvariant()
+                is ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".tif" or ".tiff" or ".webp" or ".svg" or ".emf" or ".wmf" or ".ico";
+
+    /// <summary>The content ids that the HTML body shows as pictures.</summary>
+    private HashSet<string> FindReferencedPictures()
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var html = _properties.Bytes(0x1013, (int)Math.Min(2 * HtmlReducer.InputLimit(_bodyLimit), int.MaxValue / 2), out _) is { } bytes
+            ? Encoding.Latin1.GetString(bytes)
+            : _properties.Text(0x1013) ?? ReadRtf(out _) ?? string.Empty;
+        for (var at = html.IndexOf("cid:", StringComparison.OrdinalIgnoreCase); at >= 0; at = html.IndexOf("cid:", at + 4, StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = html.AsSpan(at + 4);
+            var end = rest[..Math.Min(rest.Length, 1024)].IndexOfAny("\"'<> )\r\n\t");
+            if (end > 0)
+            {
+                found.Add(Uri.UnescapeDataString(rest[..end].ToString()));
+            }
+        }
+
+        return found;
+    }
+}

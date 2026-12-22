@@ -1,0 +1,77 @@
+# NetIndex.Ingestion.Mail
+
+Mail file loaders for NetIndex: `.eml` (internet mail) and `.msg` (Outlook). A message becomes one document: its text is the content, its fields are typed metadata. Its attachments come back beside it as raw parts, so you decide what happens to each.
+
+```bash
+dotnet add package NetIndex.Ingestion.Mail
+```
+
+```csharp
+services.AddNetIndex(builder => builder
+    .UseMailDocumentLoaders()
+    .UsePdfDocumentLoader()      // optional: for attachments
+    .UseWordDocumentLoader());   // optional: for attachments
+```
+
+```csharp
+var loader = services.GetRequiredService<IDocumentLoader<EmlFormat>>();   // or MsgFormat
+var mail = (MailDocument)await loader.LoadAsync("message.eml");
+
+mail.Content;                 // subject, empty line, body as text
+mail.TypedMetadata.Sender;    // also To, Cc, SentAt, MessageId, InReplyTo, Flags
+mail.Attachments;             // PDF, DOCX, Markdown: Place, Name, Size, OpenRead()
+mail.AttachedMessages;        // attached mails, already read, each a MailDocument
+mail.Skipped;                 // every other part, with the reason
+
+// Or let the registered loaders turn attachments into documents, each with its parent and place:
+await foreach (var result in services.GetRequiredService<MailAttachmentLoader>().LoadAsync(mail)) { /* ... */ }
+```
+
+## What is read
+
+- **Body:** the plain text when it has any, otherwise the HTML reduced to text, for `.msg` then the RTF. In HTML, scripts, styles, the head, comments, pictures, and elements hidden by the `hidden` attribute, `display:none` or `visibility:hidden` are dropped; a link keeps its address in brackets. Other ways to hide text (white on white, tiny fonts, style sheets) are not recognised: treat the content as untrusted text.
+- **Metadata holds names and mail addresses** of the sender and the recipients in To and Cc, under the `mail_*` keys (`MailMetadataKeys`). Whatever copies a document's metadata, onto chunks or into a log, copies personal data. The content holds none of it by itself, apart from what people wrote. Blind-copy recipients are never read.
+- **Places:** `"2"` is the second attachment of the file, `"3/1"` the first attachment of the mail attached third. Skipped parts count.
+
+## Limits
+
+All in `MailLoaderOptions`.
+
+| Limit | Default | At the limit |
+|---|---|---|
+| File size | 100 MiB | the load fails, `TooLarge` |
+| Nested messages | 5 levels, the file included | deeper ones are skipped, `too-deep` |
+| Nested MIME parts | 32 levels | the load fails, `Malformed` |
+| Attachments and attached messages in one file | 500 | the rest are skipped, `limit` |
+| One attachment | 100 MiB | skipped, `too-large` |
+| Body text of one message | 2,000,000 characters | cut there, flag `truncated` |
+
+Fixed bounds behind them: 50,000 parts or recipients and 250,000 header lines in one file (`TooLarge`); attached mail files that unpack to more than the file size limit in total (skipped, `too-large`); 10,000 recipients per field (the rest are left out); HTML or RTF of more than ten times the body limit, or with more than 10,000 elements open at once (cut, flag `truncated`).
+
+## What is skipped, and what is flagged
+
+A part without a document is listed in `Skipped` with its name and a reason (`ReasonCode`): `unsupported` (pictures, archives, `winmail.dat`, everything NetIndex has no loader for), `too-deep`, `limit`, `too-large`, `external` (only a reference to a file elsewhere), `encrypted`, `malformed`, `unsupported-charset`; from `MailAttachmentLoader` also `no-loader` and `load-failed`. It never fails the message. Pictures inside the body are counted in `InlineImageCount`, not listed.
+
+| Flag | Meaning |
+|---|---|
+| `encrypted` | Not decrypted. Only the headers and the subject were read. |
+| `signed` | A signature is present. **It was not checked.** |
+| `opaque-signed` | The message is wrapped in its signature and was not unwrapped. Only the headers and the subject were read. |
+| `truncated` | The body was longer than the limit. |
+| `incomplete` | The file ends before the message does. A mail of a single text part has no end mark, so a cut in its text cannot be noticed. |
+
+**Signatures are never checked.** Checking a certificate makes the operating system fetch from addresses written in that certificate, chosen by whoever sent the mail. The loaders open no connection at all: no remote picture, no linked file, no certificate check.
+
+## Errors
+
+A file that cannot be read fails with `NetIndexDocumentLoadException`, whose `Reason` is `Malformed`, `TooLarge`, `UnsupportedCharset` or `UnsupportedContent` (an Outlook file that is an appointment, a contact or a task). Cancellation and I/O errors pass through as they are. `LoadDirectoryAsync` reads the files of its own format (`.eml` or `.msg`) and goes on after a bad one; set `MailLoaderOptions.OnDirectoryFileFailed`, or you won't hear about it.
+
+Not supported: `.pst`, `.mbox`, mailboxes on a server, decryption.
+
+## Third-party packages
+
+MimeKit.Core 5.1.1 (MIT), MsgReader 6.2.2 (MIT), OpenMcdf 3.4.0 (MPL-2.0), RtfPipe 2.0.7677.4303 (MIT), UTF.Unknown 2.8.0 (MPL-1.1), and from Microsoft under MIT: Microsoft.Maui.Graphics 11.0.20, Microsoft.IO.RecyclableMemoryStream 4.0.1, System.Security.Cryptography.Pkcs 11.0.1, Microsoft.Bcl.Cryptography 11.0.1, System.Formats.Asn1 11.0.1, System.Security.Cryptography.Cng 5.0.0, System.Memory 4.6.3, System.Numerics.Vectors 4.6.1, System.Runtime.CompilerServices.Unsafe 6.1.2, and Microsoft.Extensions.DependencyInjection.Abstractions, .Options and .Primitives 10.0.3. `THIRD-PARTY-NOTICES.md` in the package has the details.
+
+On net9.0 the build may warn that Microsoft does not test its 11.0.1 packages with that target. MsgReader requires them; this package does not call them. `<SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>` turns the warning off.
+
+[Full documentation and source →](https://github.com/M-Sahin/NetIndex#readme)

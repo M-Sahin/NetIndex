@@ -1,0 +1,310 @@
+using System.Text;
+using NetIndex.Ingestion.Mail.Internal;
+
+namespace NetIndex.Ingestion.Mail.Tests;
+
+/// <summary>Files made to crash, hang or flood a reader. Every load has its own time limit (<see cref="Load.Limit"/>).</summary>
+public class HostileMailTests
+{
+    [Fact]
+    public async Task Sixth_level_of_messages_is_skippedAsync()
+    {
+        foreach (var mail in (MailDocument[])[await Load.EmlAsync(Eml.Nested(6)), await Load.MsgAsync(Msg.Nested(6).Build())])
+        {
+            var level = mail;
+            for (var i = 1; i < 5; i++)
+            {
+                level.Content.Should().Be($"level {i}\n\nbody {i}");
+                level.Skipped.Should().BeEmpty();
+                level = level.AttachedMessages.Should().ContainSingle().Subject;
+            }
+
+            level.Content.Should().Be("level 5\n\nbody 5");
+            level.AttachedMessages.Should().BeEmpty();
+            level.Skipped.Should().ContainSingle().Which.Should().Match<MailSkippedPart>(s => s.ReasonCode == "too-deep" && s.Place == "1/1/1/1/1");
+        }
+    }
+
+    [Fact]
+    public async Task Levels_are_counted_across_formatsAsync()
+    {
+        var file = Encoding.ASCII.GetBytes(Eml.Nested(2));
+        file = Msg.Mail(subject: "level").Body("x").File("in.eml", file).Build();
+        file = Encoding.ASCII.GetBytes("Subject: level\r\n" + Eml.Multipart("mixed", Eml.Text("x"), Eml.File("in.msg", "application/vnd.ms-outlook", file)));
+        file = Msg.Mail(subject: "level").Body("x").File("in.eml", file).Build();
+        file = Msg.Mail(subject: "level").Body("x").File("in.msg", file).Build();
+
+        var mail = await Load.MsgAsync(file);
+        var levels = 1;
+        while (mail.AttachedMessages.Count > 0)
+        {
+            mail = mail.AttachedMessages[0];
+            levels++;
+        }
+
+        levels.Should().Be(5);
+        mail.Skipped.Should().ContainSingle().Which.ReasonCode.Should().Be("too-deep");
+    }
+
+    [Fact]
+    public async Task Hundreds_of_levels_of_messages_stop_at_the_boundAsync()
+    {
+        (await Load.EmlAsync(Eml.Nested(200))).AttachedMessages.Should().ContainSingle();
+        (await Load.MsgAsync(Msg.Nested(60).Build())).AttachedMessages.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Multiparts_nested_deeper_than_32_are_malformedAsync()
+    {
+        (await Load.EmlAsync(Eml.DeepMultipart(32))).Content.Should().Be("deep\n\ndeepest");
+        foreach (var levels in (int[])[33, 1_000, 50_000])
+        {
+            (await Load.FailureAsync(() => Load.EmlAsync(Eml.DeepMultipart(levels)))).Should().Be(DocumentLoadFailureReason.Malformed);
+        }
+    }
+
+    [Fact]
+    public async Task Ten_thousand_attachments_give_500_and_a_list_of_the_restAsync()
+    {
+        var eml = await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", [Eml.Text("x"), .. Enumerable.Range(1, 10_000).Select(i => Eml.Pdf($"{i}.pdf"))])));
+
+        eml.Attachments.Should().HaveCount(500);
+        eml.Attachments[499].Name.Should().Be("500.pdf");
+        eml.Skipped.Should().HaveCount(9_500).And.OnlyContain(s => s.ReasonCode == "limit");
+        eml.Skipped[0].Should().Match<MailSkippedPart>(s => s.Name == "501.pdf" && s.Place == "501");
+    }
+
+    [Fact]
+    public async Task Attachment_limit_covers_the_whole_treeAsync()
+    {
+        var inner = Msg.Mail(subject: "in").Body("x").File("1.pdf", [1]).File("2.pdf", [1]).File("3.pdf", [1]);
+        var mail = await Load.MsgAsync(Msg.Mail().Body("x").Attached(inner).File("4.pdf", [1]).Build(), new MailLoaderOptions { MaxAttachments = 3 });
+
+        mail.AttachedMessages[0].Attachments.Should().HaveCount(2);
+        mail.AttachedMessages[0].Skipped.Should().ContainSingle().Which.ReasonCode.Should().Be("limit");
+        mail.Skipped.Should().ContainSingle().Which.Should().Match<MailSkippedPart>(s => s.ReasonCode == "limit" && s.Name == "4.pdf");
+    }
+
+    [Fact]
+    public async Task Flood_of_empty_parts_or_headers_is_too_largeAsync()
+    {
+        var parts = new StringBuilder("Subject: x\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n").Insert(0, "");
+        parts.Insert(parts.Length, "--b\n\n\n", 300_000);
+        (await Load.FailureAsync(() => Load.EmlAsync(parts.ToString()))).Should().Be(DocumentLoadFailureReason.TooLarge);
+
+        var headers = new StringBuilder("Subject: x\r\n").Insert(12, "a:\n", 1_000_000);
+        (await Load.FailureAsync(() => Load.EmlAsync(headers + "\nx"))).Should().Be(DocumentLoadFailureReason.TooLarge);
+    }
+
+    [Fact]
+    public async Task File_over_the_limit_is_too_large_whether_or_not_its_length_is_knownAsync()
+    {
+        const long size = 101L * 1024 * 1024;
+        foreach (var seekable in (bool[])[true, false])
+        {
+            await FluentActions.Awaiting(() => Load.WithinAsync(() => Load.EmlLoader().LoadAsync(new EndlessStream(size, seekable))))
+                .Should().ThrowExactlyAsync<NetIndexDocumentLoadException>().Where(e => e.Reason == DocumentLoadFailureReason.TooLarge);
+            await FluentActions.Awaiting(() => Load.WithinAsync(() => Load.MsgLoader().LoadAsync(new EndlessStream(size, seekable))))
+                .Should().ThrowExactlyAsync<NetIndexDocumentLoadException>().Where(e => e.Reason == DocumentLoadFailureReason.TooLarge);
+        }
+    }
+
+    [Fact]
+    public async Task Attachment_over_the_limit_is_skippedAsync()
+    {
+        var options = new MailLoaderOptions { MaxAttachmentSizeBytes = 100 };
+        var eml = await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("x"), Eml.File("big.pdf", "application/pdf", new byte[101]), Eml.File("fits.pdf", "application/pdf", new byte[100]))), options);
+        var msg = await Load.MsgAsync(Msg.Mail().Body("x").File("big.pdf", new byte[101]).File("fits.pdf", new byte[100]).Build(), options);
+
+        foreach (var mail in (MailDocument[])[eml, msg])
+        {
+            mail.Skipped.Should().ContainSingle().Which.Should().Match<MailSkippedPart>(s => s.Name == "big.pdf" && s.ReasonCode == "too-large");
+            mail.Attachments.Should().ContainSingle().Which.Name.Should().Be("fits.pdf");
+        }
+    }
+
+    [Fact]
+    public async Task Files_that_are_not_mail_are_malformedAsync()
+    {
+        var pdf = Load.Resource("sample.pdf");
+        byte[][] files = [pdf, Load.Resource("sample.docx"), [], [0], new byte[5000], "just a sentence, no header"u8.ToArray(), "Note: hello\n\nnot a mail"u8.ToArray()];
+        foreach (var file in files)
+        {
+            (await Load.FailureAsync(() => Load.EmlAsync(file))).Should().Be(DocumentLoadFailureReason.Malformed);
+            (await Load.FailureAsync(() => Load.MsgAsync(file))).Should().Be(DocumentLoadFailureReason.Malformed);
+        }
+
+        (await Load.FailureAsync(() => Load.MsgAsync(RawCompoundFile.Chain(3, nested: false)))).Should().Be(DocumentLoadFailureReason.Malformed);
+        (await Load.FailureAsync(() => Load.EmlAsync(Msg.Mail().Body("x").Build()))).Should().Be(DocumentLoadFailureReason.Malformed);
+    }
+
+    [Theory]
+    [InlineData(100_000 / 8, false, false, false)]
+    [InlineData(50_000, false, false, false)]
+    [InlineData(50_000, true, false, false)]
+    [InlineData(50_000, false, true, false)]
+    [InlineData(50_000, true, true, false)]
+    [InlineData(1_000, false, false, true)]
+    public async Task Compound_file_with_a_hostile_directory_ends_in_timeAsync(int count, bool nested, bool loop, bool directoryLoop)
+        => (await Load.FailureAsync(() => Load.MsgAsync(RawCompoundFile.Chain(count, nested, loop, directoryLoop)))).Should().Be(DocumentLoadFailureReason.Malformed);
+
+    [Fact]
+    public async Task Eml_cut_at_any_byte_is_never_passed_off_as_wholeAsync()
+    {
+        var file = Encoding.ASCII.GetBytes(Eml.Headers + Eml.Multipart("mixed", Eml.Text("the body"), Eml.Pdf(), Eml.Attached("Subject: Inner\r\n" + Eml.Text("inner"))).TrimEnd());
+        await Load.WithinAsync(async () =>
+        {
+            var loader = Load.EmlLoader();
+            for (var length = 0; length < file.Length - 2; length++)
+            {
+                var mail = await Load.TolerateAsync(loader, file[..length]);
+                (mail is null || mail.TypedMetadata.Flags.HasFlag(MailFlags.Incomplete)).Should().BeTrue("the file was cut at byte {0}", length);
+            }
+
+            return true;
+        });
+        (await Load.EmlAsync(file)).TypedMetadata.Flags.Should().Be(MailFlags.None);
+    }
+
+    [Fact]
+    public async Task Attached_message_that_the_file_ends_in_is_flagged_itselfAsync()
+    {
+        var file = Eml.Headers + Eml.Multipart("mixed", Eml.Text("x"), Eml.Attached("Subject: whole\r\n" + Eml.Text("a")), Eml.Attached("Subject: cut\r\n" + Eml.Text("a long text")));
+        var mail = await Load.EmlAsync(file[..file.IndexOf("long", StringComparison.Ordinal)]);
+
+        mail.TypedMetadata.Flags.Should().Be(MailFlags.Incomplete);
+        mail.AttachedMessages.Select(m => m.TypedMetadata.Flags).Should().Equal(MailFlags.None, MailFlags.Incomplete);
+    }
+
+    [Fact]
+    public Task Msg_cut_at_any_sector_is_never_passed_off_as_wholeAsync()
+    {
+        var file = Msg.Standard().Body(new string('b', 9000)).File("a.pdf", new byte[20_000]).File("b.pdf", new byte[100]).Attached(Msg.Mail().Body("in")).Build();
+        return Load.WithinAsync(async () =>
+        {
+            var loader = Load.MsgLoader();
+            for (var length = 0; length < file.Length - 512; length += 61)
+            {
+                var mail = await Load.TolerateAsync(loader, file[..length]);
+                (mail is null || mail.TypedMetadata.Flags.HasFlag(MailFlags.Incomplete)).Should().BeTrue("the file was cut at byte {0} of {1}", length, file.Length);
+            }
+
+            return true;
+        });
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public Task Randomly_damaged_files_give_a_document_or_the_typed_errorAsync(int seed)
+    {
+        var eml = Encoding.ASCII.GetBytes(Eml.Message(Eml.Multipart("mixed", Eml.Multipart("alternative", Eml.Text("t"), Eml.Html("<p style='display:none'>x</p><a href=http://a>b</a>")), Eml.Pdf(), Eml.Attached(Eml.Nested(3)))));
+        var msg = Msg.Standard().Html("<p>x</p>").Rtf(@"{\rtf1\ansi hello}").File("a.pdf", new byte[6000]).Attached(Msg.Mail().Body("in").File("b.docx", [1])).Build();
+        return Load.WithinAsync(async () =>
+        {
+            var random = new Random(seed);
+            var emlLoader = Load.EmlLoader();
+            var msgLoader = Load.MsgLoader();
+            for (var i = 0; i < 400; i++)
+            {
+                await Load.TolerateAsync(emlLoader, Damage(eml, random));
+                await Load.TolerateAsync(msgLoader, Damage(msg, random));
+            }
+
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task Hostile_html_ends_in_timeAsync()
+    {
+        const int size = 5_000_000;
+        foreach (var unit in (string[])["<div>", "<b><p>", "</div>", "<table><td>", "<p><table><td><div>", "<a href=http://x>", "<", "<!--", "&", "<div hidden>", "<x y=\"", "<a b=c ", "<span style=\"display:none;", "</p>", "<svg><p>", "<div style=\"" + new string(';', 500) + "\">"])
+        {
+            var html = new StringBuilder().Insert(0, unit, size / unit.Length).ToString();
+            await Load.EmlAsync("Subject: x\r\n" + Eml.Html(html));
+        }
+    }
+
+    [Fact]
+    public async Task Hostile_rtf_ends_in_timeAsync()
+    {
+        const int size = 2_000_000;
+        foreach (var unit in (string[])["{", "}", @"\trowd\cellx100 a\cell\row ", @"{\*\htmltag <p>}", @"\u-1000000?", @"\'", @"\bin99999999 ", @"{\field{\*\fldinst HYPERLINK x}{\fldrslt y}", @"{\fonttbl{\f0 a;}}", @"\b"])
+        {
+            await Load.TolerateAsync(Load.MsgLoader(), Msg.Mail().Rtf(@"{\rtf1\ansi\fromhtml1 " + new StringBuilder().Insert(0, unit, size / unit.Length)).Build()).WaitAsync(Load.Limit);
+        }
+    }
+
+    [Fact]
+    public void Compressed_rtf_that_unpacks_to_gigabytes_stops_at_the_bound()
+    {
+        // Control byte 0xFF, then references of 17 bytes each: every 17 bytes in give 136 out.
+        var data = new byte[16 + (17 * 100_000)];
+        BitConverter.GetBytes(data.Length - 4).CopyTo(data, 0);
+        BitConverter.GetBytes(int.MaxValue).CopyTo(data, 4);
+        "LZFu"u8.CopyTo(data.AsSpan(8));
+        for (var i = 16; i < data.Length; i += 17)
+        {
+            data[i] = 0xFF;
+            for (var j = 1; j < 17; j += 2)
+            {
+                data[i + j + 1] = 0x0F;
+            }
+        }
+
+        RtfDecompressor.Decompress(data, 50_000, out var cut).Length.Should().Be(50_000);
+        cut.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("a@b,")]
+    [InlineData("a:")]
+    [InlineData("<")]
+    [InlineData("(")]
+    [InlineData("\"")]
+    [InlineData("=?utf-8?B?YQ==?= ")]
+    public Task Hostile_address_headers_end_in_timeAsync(string unit)
+    {
+        var line = "To: " + new StringBuilder().Insert(0, unit, 200_000 / unit.Length) + "\r\n";
+        return Load.TolerateAsync(Load.EmlLoader(), Encoding.ASCII.GetBytes("Subject: x\r\n" + string.Concat(Enumerable.Repeat(line, 20)) + "\r\nx")).WaitAsync(Load.Limit);
+    }
+
+    [Fact]
+    public async Task Cancellation_passes_through_unwrappedAsync()
+    {
+        using var before = new CancellationTokenSource();
+        await before.CancelAsync();
+        await FluentActions.Awaiting(() => Load.EmlLoader().LoadAsync(new MemoryStream("Subject: x\r\n\r\nx"u8.ToArray()), before.Token)).Should().ThrowAsync<OperationCanceledException>();
+        await FluentActions.Awaiting(() => Load.MsgLoader().LoadAsync(new MemoryStream(Msg.Mail().Body("x").Build()), before.Token)).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task Cancellation_while_parsing_ends_the_loadAsync()
+    {
+        var eml = Encoding.ASCII.GetBytes(Eml.Message(Eml.Html(new StringBuilder().Insert(0, "<p>x</p>", 5_000_000).ToString())));
+        var msg = Msg.Mail().Html(new StringBuilder().Insert(0, "<p>x</p>", 5_000_000).ToString()).Build();
+        foreach (var load in (Func<CancellationToken, Task<IDocument>>[])[t => Load.EmlLoader(Unlimited).LoadAsync(new MemoryStream(eml), t), t => Load.MsgLoader(Unlimited).LoadAsync(new MemoryStream(msg), t)])
+        {
+            using var source = new CancellationTokenSource(TimeSpan.FromMilliseconds(60));
+            await FluentActions.Awaiting(() => Load.WithinAsync(() => load(source.Token))).Should().ThrowAsync<OperationCanceledException>();
+        }
+    }
+
+    private static MailLoaderOptions Unlimited => new() { MaxBodyCharacters = 100_000_000 };
+
+    private static byte[] Damage(byte[] file, Random random)
+    {
+        var copy = (byte[])file.Clone();
+        for (var i = random.Next(1, 12); i > 0; i--)
+        {
+            // Half of the damage goes to the first kilobytes, where headers and tables of contents are.
+            var at = random.Next(random.Next(2) == 0 ? Math.Min(2048, copy.Length) : copy.Length);
+            copy[at] = random.Next(3) switch { 0 => 0xFF, 1 => 0, _ => (byte)random.Next(256) };
+        }
+
+        return copy;
+    }
+}

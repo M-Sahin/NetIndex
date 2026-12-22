@@ -1,0 +1,159 @@
+using System.Text;
+
+namespace NetIndex.Ingestion.Mail.Internal;
+
+/// <summary>
+/// Collects a message's body text, cleaned, up to a limit: lines end in <c>\n</c> and have no trailing space, the text
+/// starts and ends with a visible character, and it holds nothing a database refuses (NUL, controls, lone surrogates).
+/// </summary>
+internal sealed class BodyText(int limit)
+{
+    private readonly StringBuilder _text = new();
+    private readonly StringBuilder _spaces = new();
+    private long _newLines;
+    private char _highSurrogate;
+    private bool _afterReturn;
+
+    /// <summary>Gets whether visible text did not fit, or a caller had to stop reading before the end.</summary>
+    public bool Truncated { get; private set; }
+
+    public bool IsEmpty => _text.Length == 0;
+
+    /// <summary>Gets whether nothing more can be added.</summary>
+    public bool IsFull { get; private set; }
+
+    /// <summary>Records that there was more text than was handed over.</summary>
+    public void Cut() => Truncated = true;
+
+    /// <summary>What follows is separated from what is there by an empty line.</summary>
+    public void StartParagraph()
+    {
+        _highSurrogate = default;
+        _afterReturn = false;
+        _spaces.Clear();
+        _newLines = Math.Max(_newLines, 2);
+    }
+
+    public void Append(ReadOnlySpan<char> text)
+    {
+        foreach (var c in text)
+        {
+            if (IsFull)
+            {
+                return;
+            }
+
+            Append(c);
+        }
+    }
+
+    public void Clear()
+    {
+        _text.Clear();
+        _spaces.Clear();
+        _newLines = 0;
+        Truncated = false;
+        IsFull = false;
+    }
+
+    public bool StartsWith(string value)
+    {
+        if (_text.Length < value.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (_text[i] != value[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public override string ToString() => _text.ToString();
+
+    private void Append(char c)
+    {
+        var high = _highSurrogate;
+        _highSurrogate = default;
+        if (char.IsHighSurrogate(c))
+        {
+            _highSurrogate = c;
+            return;
+        }
+
+        if (char.IsLowSurrogate(c))
+        {
+            if (high != default)
+            {
+                Write(high, c);
+            }
+
+            return;
+        }
+
+        var afterReturn = _afterReturn;
+        _afterReturn = c == '\r';
+        switch (c)
+        {
+            case '\n' when afterReturn:
+                return;
+            case '\n' or '\r' or '\v' or '\f' or '\u0085' or '\u2028' or '\u2029':
+                _spaces.Clear();
+                _newLines++;
+                return;
+        }
+
+        if (c == '\t' || char.IsWhiteSpace(c))
+        {
+            // No more than can still be written: a gigabyte of spaces is not worth keeping.
+            if (_spaces.Length <= limit)
+            {
+                _spaces.Append(c);
+            }
+        }
+        else if (!char.IsControl(c) && c is not ('\uFEFF' or '\uFFFE' or '\uFFFF'))
+        {
+            Write(c, default);
+        }
+    }
+
+    private void Write(char first, char second)
+    {
+        if (_text.Length > 0)
+        {
+            var newLines = (int)Math.Min(_newLines, limit);
+            if ((long)_text.Length + newLines + _spaces.Length >= limit)
+            {
+                Fill();
+                return;
+            }
+
+            _text.Append('\n', newLines).Append(_spaces);
+        }
+
+        _newLines = 0;
+        _spaces.Clear();
+        if (_text.Length + (second == default ? 1 : 2) > limit)
+        {
+            Fill();
+            return;
+        }
+
+        _text.Append(first);
+        if (second != default)
+        {
+            _text.Append(second);
+        }
+    }
+
+    private void Fill()
+    {
+        IsFull = true;
+        Truncated = true;
+    }
+}
