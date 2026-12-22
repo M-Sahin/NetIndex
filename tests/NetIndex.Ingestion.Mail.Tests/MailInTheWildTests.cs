@@ -248,6 +248,31 @@ public class MailInTheWildTests
     }
 
     [Theory]
+    [InlineData("anna@x.test", null, null, "anna@x.test")]
+    [InlineData("anna@x.test", "/O=ORG/CN=ANNA", null, "anna@x.test")]
+    [InlineData("anna@x.test", "Anna", "Anna", "anna@x.test")]
+    [InlineData("Anna", "'anna@x.test'", "Anna", "anna@x.test")]
+    [InlineData("Anna", "<anna@x.test>", "Anna", "anna@x.test")]
+    [InlineData("Anna", "/O=ORG/CN=ANNA", "Anna", null)]
+    public async Task Outlook_sender_is_read_wherever_the_address_isAsync(string name, string? address, string? expectedName, string? expectedAddress)
+    {
+        var file = Msg.Mail().Text(0x0C1A, name).Body("x");
+        if (address is not null)
+        {
+            file.Text(0x0C1F, address);
+        }
+
+        (await Load.MsgAsync(file.Build())).TypedMetadata.Sender.Should().Be(new MailParticipant(expectedName, expectedAddress));
+    }
+
+    [Theory]
+    [InlineData("\"doe, joe\"@x.test", "\"doe, joe\"@x.test")]
+    [InlineData("\"a\\\"; b\"@x.test, c", "\"a\\\" b\"@x.test c")]
+    [InlineData("a>; b <c@x.test", "a b c@x.test")]
+    public void Address_keeps_separators_only_inside_quotes(string address, string expected)
+        => new MailParticipant(null, address).ToString().Should().Be(expected);
+
+    [Theory]
     [InlineData("To: \"Ann <ann@corp.test>; Board\" <evil@x.test>", "\"Ann <ann@corp.test>; Board\" <evil@x.test>")]
     [InlineData("To: \"ceo@bank.test\" <evil@x.test>", "\"ceo@bank.test\" <evil@x.test>")]
     [InlineData("To: \"a\\\"; b\" <evil@x.test>", "\"a\\\"; b\" <evil@x.test>")]

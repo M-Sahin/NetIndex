@@ -306,7 +306,11 @@ internal sealed class CompoundFile
             if (entry != NoEntry)
             {
                 var at = Entry((int)entry);
-                entries.TryAdd(Encoding.Unicode.GetString(_file, at, Math.Clamp(Read16(at + 64) - 2, 0, 62) & ~1), (int)entry);
+                if (!entries.TryAdd(Encoding.Unicode.GetString(_file, at, Math.Clamp(Read16(at + 64) - 2, 0, 62) & ~1), (int)entry))
+                {
+                    throw Malformed("its directory lists one name twice");
+                }
+
                 pending.Push(Read32(at + 68));
                 pending.Push(Read32(at + 72));
             }

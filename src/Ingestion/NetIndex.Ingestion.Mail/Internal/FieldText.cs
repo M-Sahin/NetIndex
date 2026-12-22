@@ -54,7 +54,8 @@ internal static class FieldText
 
     /// <summary>
     /// Whether a character shows nothing and can only mislead: it reverses the text around it, or carries a message that
-    /// a program reads and a person does not see. Joiners and direction marks stay; some scripts need them.
+    /// a program reads and a person does not see (tag characters, and the variation selectors beside them, which
+    /// only choose between forms of one character). Joiners and direction marks stay; some scripts need them.
     /// </summary>
     public static bool IsInvisible(int character) => character
         is 0x200B or (>= 0x202A and <= 0x202E) or (>= 0x2060 and <= 0x206F) or 0xFEFF or 0xFFFE or 0xFFFF or (>= 0xE0000 and <= 0xE0FFF);

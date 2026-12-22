@@ -78,6 +78,17 @@ public class MailPackageContractTests
         // A type of our own that derives from the library's could call the constructor with anything.
         Assert.DoesNotContain(metadata.TypeDefinitions.Select(t => metadata.GetTypeDefinition(t).BaseType), t => IsFromMsgReader(metadata, t));
 
+        // Nor may anything else name its types, or look them up: reflection and accessors reach a constructor without a reference to it.
+        var typeTokens = metadata.TypeReferences.Where(t => IsFromMsgReader(metadata, t)).Select(t => BitConverter.GetBytes(MetadataTokens.GetToken(t))).ToArray();
+        for (var text = MetadataTokens.UserStringHandle(1); !text.IsNil; text = metadata.GetNextHandle(text))
+        {
+            Assert.DoesNotContain("MsgReader", metadata.GetUserString(text), StringComparison.OrdinalIgnoreCase);
+        }
+
+        var naming = metadata.MethodDefinitions.Where(m => metadata.GetMethodDefinition(m).DecodeSignature(new TypeNames(), null) is var s
+            && s.ParameterTypes.Append(s.ReturnType).Any(t => t.Contains("MsgReader:", StringComparison.Ordinal)));
+        Assert.Equal("Open", metadata.GetString(metadata.GetMethodDefinition(Assert.Single(naming)).Name));
+
         // Every use of the constructor counts, not only "new": a method that calls, wraps or looks it up.
         var token = BitConverter.GetBytes(MetadataTokens.GetToken(constructor));
         var calls = new List<(string Method, byte[] Before)>();
@@ -90,6 +101,7 @@ public class MailPackageContractTests
             }
 
             var code = file.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
+            Assert.DoesNotContain(typeTokens, t => code.AsSpan().IndexOf(t) >= 0);
             for (var at = code.AsSpan().IndexOf(token); at >= 0;)
             {
                 var type = metadata.GetTypeDefinition(method.GetDeclaringType());
@@ -213,7 +225,8 @@ public class MailPackageContractTests
     {
         public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
 
-        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => reader.GetString(reader.GetTypeReference(handle).Name);
+        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
+            => (IsFromMsgReader(reader, handle) ? "MsgReader:" : string.Empty) + reader.GetString(reader.GetTypeReference(handle).Name);
 
         public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => reader.GetString(reader.GetTypeDefinition(handle).Name);
 

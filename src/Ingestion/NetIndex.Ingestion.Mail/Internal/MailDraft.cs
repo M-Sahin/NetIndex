@@ -271,7 +271,7 @@ internal sealed class MailDraft
         foreach (var participant in participants)
         {
             var next = participant.ToString();
-            if (text.Length + next.Length > FieldText.MaxFieldLength)
+            if (text.Length + 2 + next.Length > FieldText.MaxFieldLength)
             {
                 break;
             }

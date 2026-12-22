@@ -20,5 +20,11 @@ public sealed record MailParticipant(string? Name, string? Address)
         => name.AsSpan().IndexOfAny(";,<>@\"") < 0 ? name
             : $"\"{name.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\"";
 
-    private static string Plain(string address) => string.Concat(address.Where(c => c is not ('<' or '>' or ';' or ',')));
+    private static string Plain(string address)
+    {
+        // "doe, joe"@example.test is one valid address: what is inside the quotes stays.
+        var end = address.StartsWith('"') ? address.IndexOf('"', 1) + 1 : 0;
+        var kept = end > 2 && end < address.Length && address[end] == '@' && !address.AsSpan(0, end).Contains('\\') ? end : 0;
+        return address[..kept] + string.Concat(address.Skip(kept).Where(c => c is not ('<' or '>' or ';' or ',')));
+    }
 }

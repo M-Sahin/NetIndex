@@ -225,6 +225,17 @@ public class HostileMailTests
     }
 
     [Fact]
+    public async Task Msg_that_lists_one_name_twice_is_malformedAsync()
+    {
+        var bytes = Msg.Mail().Body("x").File("one.pdf", [1]).File("two.pdf", [2]).Build();
+        var second = bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes("__attach_version1.0_#00000001"));
+        bytes[second + (2 * 28)] = (byte)'0';
+
+        (await FluentActions.Awaiting(() => Load.MsgAsync(bytes)).Should().ThrowAsync<NetIndexDocumentLoadException>())
+            .Which.Reason.Should().Be(DocumentLoadFailureReason.Malformed);
+    }
+
+    [Fact]
     public async Task Attachments_that_claim_more_bytes_than_the_file_has_cost_no_memoryAsync()
     {
         var file = Msg.Mail().Body("x");

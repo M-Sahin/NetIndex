@@ -94,12 +94,19 @@ internal static class InlineStyle
             if (digits > 0)
             {
                 var code = int.Parse(text.Slice(i + 1, digits), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
-                plain.Append(code < 0xD800 ? (char)code : '?');
+                plain.Append(Escaped(code < 0xD800 ? (char)code : '?'));
                 i += digits + (i + 1 + digits < text.Length && char.IsWhiteSpace(text[i + 1 + digits]) ? 1 : 0);
+            }
+            else if (i + 1 < text.Length)
+            {
+                plain.Append(Escaped(text[++i]));
             }
         }
 
         return plain.ToString();
+
+        // An escaped space or mark is part of the word, which makes it another word: "none\9" is not "none".
+        static char Escaped(char c) => char.IsWhiteSpace(c) || char.IsControl(c) || c == '!' ? '?' : c;
     }
 
     private static string WithoutComments(string css)

@@ -136,7 +136,11 @@ internal sealed class OutlookReader
 
     // An address inside an Exchange organisation ("/O=...") is of no use outside it.
     private static MailParticipant? Participant(string? name, string? smtp, string? address)
-        => EmlReader.ParticipantOf(name, new[] { smtp, address }.FirstOrDefault(a => a?.Contains('@') == true));
+        => new[] { smtp, address }.FirstOrDefault(a => a?.Contains('@') == true) is { } found ? EmlReader.ParticipantOf(name, found)
+
+            // The two can be swapped.
+            : name?.Contains('@') == true && address?.StartsWith('/') == false ? EmlReader.ParticipantOf(address, name)
+            : EmlReader.ParticipantOf(name, null);
 
     private static bool NoAddress(List<MailParticipant> participants) => participants.All(p => p.Address is null);
 

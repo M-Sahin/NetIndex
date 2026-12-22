@@ -117,11 +117,18 @@ internal static class EmlReader
     /// <summary>A participant from the two values; <see langword="null"/> when both say nothing.</summary>
     public static MailParticipant? ParticipantOf(string? name, string? address)
     {
-        address = FieldText.Field(address);
+        address = FieldText.Clean(FieldText.Field(address)?.Trim('\'', '<', '>', ' '));
         name = FieldText.Field(name);
         while (name is ['"', .., '"'] or ['\'', .., '\''])
         {
             name = FieldText.Clean(name[1..^1]);
+        }
+
+        // Some programs put the address where the name belongs.
+        if (address is null && name is not null && name.IndexOf('@') is > 0 and var at && at == name.LastIndexOf('@') && at < name.Length - 1
+            && name.AsSpan().IndexOfAny(" <>,;\"") < 0)
+        {
+            (address, name) = (name, null);
         }
 
         if (string.Equals(name, address, StringComparison.OrdinalIgnoreCase))
