@@ -2,7 +2,7 @@ using System.Text;
 
 namespace NetIndex.Ingestion.Mail.Internal;
 
-/// <summary>Reads Outlook message files: the structure itself, and MsgReader for a message's own fields.</summary>
+/// <summary>Reads Outlook message files: a message, what is attached to it, and the messages attached to that (MS-OXMSG).</summary>
 internal sealed class OutlookReader
 {
     private const string RecipientPrefix = "__recip_version1.0_#";
@@ -47,12 +47,11 @@ internal sealed class OutlookReader
         }
 
         var (recipients, attachments) = Items();
-        var fields = MsgReaderGateway.Read(_properties, (int)Math.Min((4L * _bodyLimit) + 65_536, int.MaxValue / 2));
-        _draft.Fields = ReadFields(fields, recipients);
+        _draft.Fields = ReadFields(recipients);
 
         if (!(IsClass(messageClass, "IPM.Note.SMIME") && attachments.Count == 1 && TryReadProtected(attachments[0])))
         {
-            ReadBody(fields);
+            ReadBody();
             var pictures = new Lazy<HashSet<string>>(FindReferencedPictures);
             foreach (var attachment in attachments)
             {
@@ -100,8 +99,10 @@ internal sealed class OutlookReader
         return (recipients, attachments);
     }
 
-    private MailMetadata ReadFields(OutlookFields fields, List<OutlookProperties> recipients)
+    private MailMetadata ReadFields(List<OutlookProperties> recipients)
     {
+        var sentAt = _properties.Time(0x0039);
+        var messageId = FieldText.MessageId(_properties.Text(0x1035));
         var inReplyTo = FieldText.MessageId(_properties.Text(0x1042));
         var sender = Sender();
         var to = Recipients(recipients, 1, 0x0E04);
@@ -109,17 +110,17 @@ internal sealed class OutlookReader
 
         // What Outlook did not keep, or keeps as an address inside an Exchange organisation, the original headers may tell.
         MailMetadata? headers = null;
-        if (fields.MessageId is null || inReplyTo is null || fields.SentAt is null || sender?.Address is null || NoAddress(to) || NoAddress(cc))
+        if (messageId is null || inReplyTo is null || sentAt is null || sender?.Address is null || NoAddress(to) || NoAddress(cc))
         {
             headers = ReadTransportHeaders();
         }
 
         return new MailMetadata
         {
-            Subject = fields.Subject,
+            Subject = FieldText.Field(_properties.Text(0x0037)),
             Sender = sender?.Address is null && headers?.Sender?.Address is not null ? headers.Sender : sender ?? headers?.Sender,
-            SentAt = fields.SentAt ?? headers?.SentAt,
-            MessageId = fields.MessageId ?? headers?.MessageId,
+            SentAt = sentAt ?? headers?.SentAt,
+            MessageId = messageId ?? headers?.MessageId,
             InReplyTo = inReplyTo ?? headers?.InReplyTo,
             To = NoAddress(to) && headers?.To.Count > 0 ? headers.To : to,
             Cc = NoAddress(cc) && headers?.Cc.Count > 0 ? headers.Cc : cc,
@@ -201,14 +202,16 @@ internal sealed class OutlookReader
         }
     }
 
-    private void ReadBody(OutlookFields fields)
+    private void ReadBody()
     {
-        if (fields.PlainBody is not null && !BodyReader.IsBlank(fields.PlainBody))
+        // More characters than the body may have, at up to four bytes each, and some that are dropped.
+        var limit = (int)Math.Min((4L * _bodyLimit) + 65_536, int.MaxValue / 2);
+        if (_properties.Text(0x1000, limit, strict: true, out var cut) is { } plain && !BodyReader.IsBlank(plain))
         {
-            Append(fields.PlainBody, html: false, fields.PlainBodyCut);
+            Append(plain, html: false, cut);
         }
 
-        if (_draft.Body.IsEmpty && OpenHtml(out var cut) is { } html)
+        if (_draft.Body.IsEmpty && OpenHtml(out cut) is { } html)
         {
             using (html)
             {

@@ -248,6 +248,25 @@ public class MailInTheWildTests
     }
 
     [Theory]
+    [InlineData("a\r\r\nb", "a\nb")]
+    [InlineData("a\r\r\r\n\r\r\nb", "a\n\nb")]
+    [InlineData("a\r\rb\n\rc", "a\n\nb\n\nc")]
+    [InlineData("a\r\0\nb", "a\nb")]
+    [InlineData("a\r\U0001F600\nb", "a\n\U0001F600\nb")]
+    public async Task Doubled_returns_are_one_line_break_in_either_formatAsync(string body, string expected)
+    {
+        (await Load.MsgAsync(Msg.Mail(subject: null).Body(body).Build())).Content.Should().Be(expected);
+        (await Load.EmlAsync("From: a@x.test\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + Convert.ToBase64String(Encoding.UTF8.GetBytes(body)))).Content.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("\u0001\u0005RE: Plan", "RE: Plan")]
+    [InlineData("\u0001\u0001Plan", "Plan")]
+    [InlineData("  Plan\0", "Plan")]
+    public async Task Outlook_subject_is_read_without_its_prefix_markAsync(string stored, string expected)
+        => (await Load.MsgAsync(Msg.Mail(subject: stored).Body("x").Build())).TypedMetadata.Subject.Should().Be(expected);
+
+    [Theory]
     [InlineData("anna@x.test", null, null, "anna@x.test")]
     [InlineData("anna@x.test", "/O=ORG/CN=ANNA", null, "anna@x.test")]
     [InlineData("anna@x.test", "Anna", "Anna", "anna@x.test")]

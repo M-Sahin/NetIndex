@@ -13,7 +13,7 @@ internal sealed class BodyText(int limit)
     private readonly StringBuilder _spaces = new();
     private long _newLines;
     private char _highSurrogate;
-    private bool _afterReturn;
+    private long _returns;
 
     /// <summary>Gets whether visible text did not fit, or a caller had to stop reading before the end.</summary>
     public bool Truncated { get; private set; }
@@ -30,7 +30,7 @@ internal sealed class BodyText(int limit)
     public void StartParagraph()
     {
         _highSurrogate = default;
-        _afterReturn = false;
+        _returns = 0;
         _spaces.Clear();
         _newLines = Math.Max(_newLines, 2);
     }
@@ -120,8 +120,16 @@ internal sealed class BodyText(int limit)
 
     private void Append(char c)
     {
+        // As if it were not there: it can stand between a return and its line feed.
+        if (c == '\0')
+        {
+            return;
+        }
+
         var high = _highSurrogate;
         _highSurrogate = default;
+        var returns = _returns;
+        _returns = 0;
         if (char.IsHighSurrogate(c))
         {
             _highSurrogate = c;
@@ -138,13 +146,14 @@ internal sealed class BodyText(int limit)
             return;
         }
 
-        var afterReturn = _afterReturn;
-        _afterReturn = c == '\r';
         switch (c)
         {
-            case '\n' when afterReturn:
+            // One line break, also when a program on the way has doubled the return.
+            case '\n' when returns > 0:
+                _newLines -= returns - 1;
                 return;
             case '\n' or '\r' or '\v' or '\f' or '\u0085' or '\u2028' or '\u2029':
+                _returns = c == '\r' ? returns + 1 : 0;
                 _spaces.Clear();
                 _newLines++;
                 return;

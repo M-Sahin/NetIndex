@@ -1,8 +1,4 @@
 using System.Reflection;
-using System.Reflection.Emit;
-using System.Reflection.Metadata;
-using System.Reflection.Metadata.Ecma335;
-using System.Reflection.PortableExecutable;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -12,19 +8,20 @@ namespace NetIndex.Architecture.Tests;
 
 /// <summary>
 /// What NetIndex.Ingestion.Mail promises about the libraries it stands on: only approved packages, no networking, and
-/// MsgReader opened in one place with its certificate check off.
+/// nothing that checks a certificate.
 /// </summary>
 [Trait("Category", "SecurityContract")]
 public class MailPackageContractTests
 {
     private const string PackageName = "NetIndex.Ingestion.Mail";
 
-    // Every use of MsgReader. Left to itself it checks the certificate of a signed message, and Windows then connects to
-    // an address that the sender chose. Before adding a member here, find out whether it can lead to a connection, to a
-    // file (ResolveExternalReference), or to the RTF converter (BodyHtml).
-    private static readonly string[] AllowedMsgReaderMembers =
+    // What an earlier version stood on. MsgReader checks the certificate of a signed message unless told not to, and Windows
+    // then connects to an address that the sender chose. OpenMcdf can be made to crawl; the tests use it to write files.
+    private static readonly string[] DroppedPackages =
     [
-        "Message..ctor", "Message.get_BodyText", "Message.get_Id", "Message.get_SentOn", "Message.get_Subject",
+        "MsgReader", "OpenMcdf", "RtfPipe", "UTF.Unknown", "Microsoft.Maui.Graphics", "Microsoft.IO.RecyclableMemoryStream",
+        "System.Security.Cryptography.Pkcs", "Microsoft.Bcl.Cryptography", "System.Formats.Asn1", "System.Security.Cryptography.Cng",
+        "System.Memory", "System.Numerics.Vectors", "System.Runtime.CompilerServices.Unsafe",
     ];
 
     [Fact]
@@ -49,91 +46,24 @@ public class MailPackageContractTests
     }
 
     [Fact]
-    public void Assembly_ReferencesNoNetworking()
+    public void Assembly_ReferencesNoNetworkingAndNoCertificates()
     {
+        // System.Net covers System.Net.Http and System.Net.Sockets, and everything built on them.
         var references = Assembly.Load(PackageName).GetReferencedAssemblies().Select(a => a.Name!).ToArray();
 
-        Assert.Contains("MsgReader", references);
-        Assert.DoesNotContain(references, name => name.StartsWith("System.Net", StringComparison.Ordinal));
-        Assert.DoesNotContain(references, name => name is "RtfPipe" or "Microsoft.Maui.Graphics" or "System.Security.Cryptography.Pkcs"
-            or "System.Security.Cryptography" or "System.Diagnostics.Process");
+        Assert.Contains("MimeKit.Core", references);
+        Assert.DoesNotContain(references, name => name.StartsWith("System.Net", StringComparison.Ordinal)
+            || name.StartsWith("System.Security.Cryptography", StringComparison.Ordinal) || name == "System.Diagnostics.Process");
     }
 
     [Fact]
-    public void MsgReader_IsUsedThroughTheAllowedMembersOnly()
+    public void DroppedPackages_StayOut()
     {
-        using var file = new PEReader(File.OpenRead(Assembly.Load(PackageName).Location));
+        var resolved = ResolvedPackages().Select(p => p.Split(' ')[0]).ToArray();
+        var referenced = Assembly.Load(PackageName).GetReferencedAssemblies().Select(a => a.Name!)
+            .Where(name => name is not ("System.Memory" or "System.Runtime.CompilerServices.Unsafe" or "System.Numerics.Vectors")); // also names inside .NET itself
 
-        Assert.Equal(AllowedMsgReaderMembers.Order(StringComparer.Ordinal), MsgReaderMembers(file.GetMetadataReader()).Values.Distinct().Order(StringComparer.Ordinal));
-    }
-
-    [Fact]
-    public void MsgReader_IsOpenedInOnePlace_WithTheCertificateCheckOff()
-    {
-        using var file = new PEReader(File.OpenRead(Assembly.Load(PackageName).Location));
-        var metadata = file.GetMetadataReader();
-        var constructors = MsgReaderMembers(metadata).Where(m => m.Value == "Message..ctor").Select(m => m.Key).ToArray();
-        var constructor = Assert.Single(constructors);
-
-        // A type of our own that derives from the library's could call the constructor with anything.
-        Assert.DoesNotContain(metadata.TypeDefinitions.Select(t => metadata.GetTypeDefinition(t).BaseType), t => IsFromMsgReader(metadata, t));
-
-        // Nor may anything else name its types, or look them up: reflection and accessors reach a constructor without a reference to it.
-        var typeTokens = metadata.TypeReferences.Where(t => IsFromMsgReader(metadata, t)).Select(t => BitConverter.GetBytes(MetadataTokens.GetToken(t))).ToArray();
-        for (var text = MetadataTokens.UserStringHandle(1); !text.IsNil; text = metadata.GetNextHandle(text))
-        {
-            Assert.DoesNotContain("MsgReader", metadata.GetUserString(text), StringComparison.OrdinalIgnoreCase);
-        }
-
-        var naming = metadata.MethodDefinitions.Where(m => metadata.GetMethodDefinition(m).DecodeSignature(new TypeNames(), null) is var s
-            && s.ParameterTypes.Append(s.ReturnType).Any(t => t.Contains("MsgReader:", StringComparison.Ordinal)));
-        Assert.Equal("Open", metadata.GetString(metadata.GetMethodDefinition(Assert.Single(naming)).Name));
-
-        // Every use of the constructor counts, not only "new": a method that calls, wraps or looks it up.
-        var token = BitConverter.GetBytes(MetadataTokens.GetToken(constructor));
-        var calls = new List<(string Method, byte[] Before)>();
-        foreach (var handle in metadata.MethodDefinitions)
-        {
-            var method = metadata.GetMethodDefinition(handle);
-            if (method.RelativeVirtualAddress == 0)
-            {
-                continue;
-            }
-
-            var code = file.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
-            Assert.DoesNotContain(typeTokens, t => code.AsSpan().IndexOf(t) >= 0);
-            for (var at = code.AsSpan().IndexOf(token); at >= 0;)
-            {
-                var type = metadata.GetTypeDefinition(method.GetDeclaringType());
-                calls.Add(($"{metadata.GetString(type.Name)}.{metadata.GetString(method.Name)}", code[Math.Max(0, at - 5)..at]));
-                var next = code.AsSpan(at + 1).IndexOf(token);
-                at = next < 0 ? -1 : at + 1 + next;
-            }
-        }
-
-        var call = Assert.Single(calls);
-        Assert.Equal("MsgReaderGateway.Open", call.Method);
-
-        // new Message(message, verifySignature: false, FileAccess.Read, leaveStreamOpen: false)
-        byte[] arguments = [(byte)OpCodes.Ldarg_0.Value, (byte)OpCodes.Ldc_I4_0.Value, (byte)OpCodes.Ldc_I4_1.Value, (byte)OpCodes.Ldc_I4_0.Value, (byte)OpCodes.Newobj.Value];
-        Assert.Equal(arguments, call.Before);
-        var signature = metadata.GetMemberReference(constructor).DecodeMethodSignature(new TypeNames(), null);
-        Assert.Equal("Stream, Boolean, FileAccess, Boolean", string.Join(", ", signature.ParameterTypes));
-    }
-
-    [Fact]
-    public void MsgReader_IsUsedByNoOtherPackage()
-    {
-        // By what each assembly refers to: a project can use the library without naming its package.
-        var assemblies = Directory.EnumerateFiles(AppContext.BaseDirectory, "NetIndex.*.dll")
-            .Where(path => !Path.GetFileNameWithoutExtension(path).EndsWith(".Tests", StringComparison.Ordinal))
-            .Select(path => Assembly.Load(Path.GetFileNameWithoutExtension(path))).ToArray();
-        var users = assemblies.Where(a => a.GetReferencedAssemblies().Any(r => r.Name == "MsgReader")).Select(a => a.GetName().Name);
-
-        // All of them, except the package that only reserves the name and has no assembly.
-        var projects = Directory.EnumerateFiles(Path.Combine(FindRepoRoot(), "src"), "*.csproj", SearchOption.AllDirectories);
-        Assert.Equal(projects.Select(Path.GetFileNameWithoutExtension).Where(name => name != "NetIndex").Order(StringComparer.Ordinal), assemblies.Select(a => a.GetName().Name).Order(StringComparer.Ordinal));
-        Assert.Equal([PackageName], users);
+        Assert.Empty(DroppedPackages.Intersect(resolved.Concat(referenced), StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>The packages that a user of the mail package gets, from the restore of the project itself.</summary>
@@ -175,38 +105,6 @@ public class MailPackageContractTests
         return found;
     }
 
-    private static Dictionary<MemberReferenceHandle, string> MsgReaderMembers(MetadataReader metadata)
-    {
-        var members = new Dictionary<MemberReferenceHandle, string>();
-        foreach (var handle in metadata.MemberReferences)
-        {
-            var member = metadata.GetMemberReference(handle);
-            if (member.Parent.Kind != HandleKind.TypeReference)
-            {
-                continue;
-            }
-
-            if (IsFromMsgReader(metadata, member.Parent))
-            {
-                var type = metadata.GetTypeReference((TypeReferenceHandle)member.Parent);
-                members[handle] = $"{metadata.GetString(type.Name)}.{metadata.GetString(member.Name)}";
-            }
-        }
-
-        return members;
-    }
-
-    private static bool IsFromMsgReader(MetadataReader metadata, EntityHandle type)
-    {
-        while (type.Kind == HandleKind.TypeReference)
-        {
-            type = metadata.GetTypeReference((TypeReferenceHandle)type).ResolutionScope;
-        }
-
-        return type.Kind == HandleKind.AssemblyReference
-            && metadata.GetString(metadata.GetAssemblyReference((AssemblyReferenceHandle)type).Name) == "MsgReader";
-    }
-
     private static string ProjectDirectory() => Path.Combine(FindRepoRoot(), "src", "Ingestion", PackageName);
 
     private static string FindRepoRoot()
@@ -218,38 +116,5 @@ public class MailPackageContractTests
         }
 
         return dir?.FullName ?? throw new InvalidOperationException("Cannot locate repo root (NetIndex.sln not found)");
-    }
-
-    /// <summary>Names the types of a signature; all this test needs to know about them.</summary>
-    private sealed class TypeNames : ISignatureTypeProvider<string, object?>
-    {
-        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
-
-        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
-            => (IsFromMsgReader(reader, handle) ? "MsgReader:" : string.Empty) + reader.GetString(reader.GetTypeReference(handle).Name);
-
-        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => reader.GetString(reader.GetTypeDefinition(handle).Name);
-
-        public string GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) => "?";
-
-        public string GetSZArrayType(string elementType) => elementType + "[]";
-
-        public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[,]";
-
-        public string GetByReferenceType(string elementType) => elementType + "&";
-
-        public string GetPointerType(string elementType) => elementType + "*";
-
-        public string GetPinnedType(string elementType) => elementType;
-
-        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
-
-        public string GetGenericInstantiation(string genericType, System.Collections.Immutable.ImmutableArray<string> typeArguments) => genericType;
-
-        public string GetGenericMethodParameter(object? genericContext, int index) => "?";
-
-        public string GetGenericTypeParameter(object? genericContext, int index) => "?";
-
-        public string GetFunctionPointerType(MethodSignature<string> signature) => "?";
     }
 }

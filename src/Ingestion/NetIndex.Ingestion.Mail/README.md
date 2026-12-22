@@ -35,6 +35,10 @@ await foreach (var result in services.GetRequiredService<MailAttachmentLoader>()
 - **Metadata holds names and mail addresses** of the sender and the recipients in To and Cc, under the `mail_*` keys (`MailMetadataKeys`). Whatever copies a document's metadata, onto chunks or into a log, copies personal data. The content holds none of it by itself, apart from what people wrote. Blind-copy recipients are never read. In the flat metadata `mail_to` and `mail_cc` are one text each, `; ` between people, a name in quotes when it holds a separator or looks like an address, and end at the last person who fits in 65,536 characters. To decide anything by address, use `TypedMetadata`. All of it is what the sender wrote: nobody checked it.
 - **Places:** `"2"` is the second attachment of the file, `"3/1"` the first attachment of the mail attached third. Skipped parts count.
 
+## Outlook files
+
+`.msg` files are read by NetIndex's own code, written from Microsoft's published formats (MS-CFB, MS-OXMSG, MS-OXRTFCP), without a library. It was compared with two libraries for the format on thousands of generated files. **It has not been tried on files that Outlook itself saved.** If one of yours is read wrongly, please open an issue, without the mail.
+
 ## Limits
 
 All in `MailLoaderOptions`.
@@ -74,8 +78,6 @@ Not supported: `.pst`, `.mbox`, mailboxes on a server, decryption.
 
 ## Third-party packages
 
-MimeKit.Core 5.1.1 (MIT), MsgReader 6.2.2 (MIT), OpenMcdf 3.4.0 (MPL-2.0), RtfPipe 2.0.7677.4303 (MIT), UTF.Unknown 2.8.0 (MPL-1.1), and from Microsoft under MIT: Microsoft.Maui.Graphics 11.0.20, Microsoft.IO.RecyclableMemoryStream 4.0.1, System.Security.Cryptography.Pkcs 11.0.1, Microsoft.Bcl.Cryptography 11.0.1, System.Formats.Asn1 11.0.1, System.Security.Cryptography.Cng 5.0.0, System.Memory 4.6.3, System.Numerics.Vectors 4.6.1, System.Runtime.CompilerServices.Unsafe 6.1.2, and Microsoft.Extensions.DependencyInjection.Abstractions, .Options and .Primitives 10.0.3. `THIRD-PARTY-NOTICES.md` in the package has the details.
-
-On net9.0 the build may warn that Microsoft does not test its 11.0.1 packages with that target. MsgReader requires them; this package does not call them. `<SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>` turns the warning off.
+MimeKit.Core 5.1.1 (MIT) reads `.eml`. With it come only packages that NetIndex uses anyway: Microsoft.Extensions.DependencyInjection.Abstractions, .Options and .Primitives 10.0.3 (MIT). `THIRD-PARTY-NOTICES.md` in the package has the details.
 
 [Full documentation and source →](https://github.com/M-Sahin/NetIndex#readme)

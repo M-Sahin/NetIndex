@@ -9,8 +9,8 @@ namespace NetIndex.Ingestion.Mail.Internal;
 /// read: every sector and every entry is visited once, or the file is refused.
 /// </summary>
 /// <remarks>
-/// Not a library's work, because a crafted file makes those crawl: OpenMcdf goes back to the start of a table for each
-/// step backwards, and a file can be laid out so that every step is one. Here the cost grows with the file's size only.
+/// Our own reader, because a crafted file made the library for this format crawl: it went back to the start of a table for
+/// each step backwards, and a file can be laid out so that every step is one. Here the cost grows with the file's size only.
 /// </remarks>
 internal sealed class CompoundFile
 {

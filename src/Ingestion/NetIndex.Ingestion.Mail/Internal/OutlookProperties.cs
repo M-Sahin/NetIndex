@@ -17,6 +17,10 @@ internal sealed class OutlookProperties
     private const int MaxPropertyStreamSize = 1024 * 1024;
     private const int MaxTextBytes = 128 * 1024;
 
+    // 1 January 4501, Outlook's word for "none"; zero means the same. The last days before the year 10000 have no counterpart in every time zone.
+    private const ulong NoDate = 0x0CB34557A3DD4000;
+    private static readonly ulong LastDate = (ulong)DateTime.SpecifyKind(DateTime.MaxValue.AddDays(-2), DateTimeKind.Utc).ToFileTimeUtc();
+
     private readonly CompoundFile.Folder _folder;
     private readonly CancellationToken _cancellationToken;
     private readonly Dictionary<ushort, (ushort Type, ulong Value)> _fixed = [];
@@ -46,8 +50,11 @@ internal sealed class OutlookProperties
 
     public bool Flag(ushort id) => _fixed.TryGetValue(id, out var value) && value.Type == 0x000B && (value.Value & 0xFFFF) != 0;
 
-    /// <summary>The raw value of a date, for passing on.</summary>
-    public ulong? Time(ushort id) => _fixed.TryGetValue(id, out var value) && value.Type == 0x0040 ? value.Value : null;
+    /// <summary>A date, in UTC; <see langword="null"/> also when it means nothing.</summary>
+    public DateTimeOffset? Time(ushort id)
+        => _fixed.TryGetValue(id, out var value) && value.Type == 0x0040 && value.Value is > 0 and not NoDate && value.Value < LastDate
+            ? new DateTimeOffset(DateTime.FromFileTimeUtc((long)value.Value))
+            : null;
 
     public string? Text(ushort id) => Text(id, MaxTextBytes, strict: false, out _);
 

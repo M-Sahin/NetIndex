@@ -67,24 +67,12 @@
     <!-- DOCX and Markdown ingestion -->
     <PackageVersion Include="DocumentFormat.OpenXml" Version="3.5.1" />
 
-    <!-- Mail ingestion. Every package here is listed, with its licence, in THIRD-PARTY-NOTICES.md.
+    <!-- Mail ingestion. What NetIndex.Ingestion.Mail brings is listed, with its licence, in THIRD-PARTY-NOTICES.md.
          NetIndex.Ingestion.Mail pins its whole graph (CentralPackageTransitivePinningEnabled), so a new
          transitive package shows up as a failing MailPackageContractTests before it can ship. -->
     <PackageVersion Include="MimeKit.Core" Version="5.1.1" />
-    <PackageVersion Include="MsgReader" Version="6.2.2" />
+    <!-- Tests only: writes the .msg files that the mail tests read. MPL-2.0; no package brings it. -->
     <PackageVersion Include="OpenMcdf" Version="3.4.0" />
-    <PackageVersion Include="RtfPipe" Version="2.0.7677.4303" />
-    <PackageVersion Include="Microsoft.Maui.Graphics" Version="11.0.20" />
-    <PackageVersion Include="Microsoft.IO.RecyclableMemoryStream" Version="4.0.1" />
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
-    <PackageVersion Include="UTF.Unknown" Version="2.8.0" />
-    <!-- Parts of the .NET runtime that MsgReader's dependencies bring on net9.0 -->
-    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
-    <PackageVersion Include="System.Formats.Asn1" Version="11.0.1" />
-    <PackageVersion Include="System.Security.Cryptography.Cng" Version="5.0.0" />
-    <PackageVersion Include="System.Memory" Version="4.6.3" />
-    <PackageVersion Include="System.Numerics.Vectors" Version="4.6.1" />
-    <PackageVersion Include="System.Runtime.CompilerServices.Unsafe" Version="6.1.2" />
 
     <!-- OpenTelemetry host-wiring (AspNetCore integration only — keep off Core packages) -->
     <PackageVersion Include="OpenTelemetry.Api" Version="1.15.3" />

@@ -6,7 +6,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
@@ -17,6 +16,7 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Options" />
     <PackageReference Include="DocumentFormat.OpenXml" />
+    <PackageReference Include="OpenMcdf" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Ingestion/NetIndex.Ingestion.Mail/NetIndex.Ingestion.Mail.csproj" />

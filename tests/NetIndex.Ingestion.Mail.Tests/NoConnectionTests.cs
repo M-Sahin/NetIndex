@@ -1,5 +1,4 @@
 using System.Text;
-using NetIndex.Ingestion.Mail.Internal;
 
 namespace NetIndex.Ingestion.Mail.Tests;
 
@@ -17,9 +16,7 @@ public class NoConnectionTests
     {
         // Proves that the files below are bait: a reader that checks the signer's certificate does connect.
         using var listener = new LoopbackListener();
-        var cms = new System.Security.Cryptography.Pkcs.SignedCms();
-        cms.Decode(new SignedMail(listener.BaseUrl).Cms(false));
-        using (var certificate = cms.Certificates[0])
+        using (var certificate = SignedMail.SignerOf(new SignedMail(listener.BaseUrl).Cms(false)))
         {
             _ = await Task.Run(certificate.Verify).WaitAsync(Load.Limit);
         }
@@ -75,26 +72,6 @@ public class NoConnectionTests
     }
 
     [Fact]
-    public async Task MsgReader_itself_is_opened_with_the_certificate_check_offAsync()
-    {
-        // The loaders never hand MsgReader signed content. This is the second line: even if they did, nested or not.
-        using var listener = new LoopbackListener();
-        var signed = new SignedMail(listener.BaseUrl);
-        foreach (var msg in (Msg[])[signed.ClearMsg(), signed.OpaqueMsg(), Msg.Mail().Attached(signed.ClearMsg()), Msg.Mail().Attached(signed.OpaqueMsg()), Msg.Mail().Attached(Msg.Mail().Attached(signed.ClearMsg()))])
-        {
-            await Load.WithinAsync(() =>
-            {
-                using var message = MsgReaderGateway.Open(new MemoryStream(msg.Build()));
-                message.SignatureIsValid.Should().BeNull();
-                return Task.FromResult(true);
-            });
-        }
-
-        await Task.Delay(Settle);
-        listener.Connections.Should().BeEmpty();
-    }
-
-    [Fact]
     public async Task Remote_content_is_not_fetchedAsync()
     {
         using var listener = new LoopbackListener();
@@ -123,7 +100,6 @@ public class NoConnectionTests
         var mail = await Load.MsgAsync(Msg.Standard().Html("<p>x").File("a.pdf", new byte[200_000]).Attached(Msg.Mail().Body("in")).Build());
         Load.ReadEverything(mail);
 
-        // OpenMcdf's transacted mode, which the loader does not use, writes files with this pattern.
         Directory.EnumerateFiles(Path.GetTempPath(), "tmp*").Where(file => !before.Contains(file) && Owned(file)).Should().BeEmpty();
     }
 
@@ -131,7 +107,7 @@ public class NoConnectionTests
 
     private static bool Owned(string file)
     {
-        // Other programs use the same folder; a compound file is what this loader's libraries would write.
+        // Other programs use the same folder; a compound file is what a reader of Outlook files would write.
         try
         {
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

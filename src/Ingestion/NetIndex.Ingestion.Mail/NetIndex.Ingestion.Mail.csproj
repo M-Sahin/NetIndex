@@ -6,17 +6,12 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- The whole dependency graph is approved package by package: pin it, transitive packages included. -->
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-    <!-- MsgReader asks for the 11.0.1 packages of System.Security.Cryptography.Pkcs, which Microsoft tests from net10.0 on
-         and which say so in every build. No code path of this package reaches them: MsgReader is given no signature. -->
-    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../Core/NetIndex.Core.Abstractions/NetIndex.Core.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MimeKit.Core" />
-    <PackageReference Include="MsgReader" />
-    <PackageReference Include="OpenMcdf" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Options" />
   </ItemGroup>
