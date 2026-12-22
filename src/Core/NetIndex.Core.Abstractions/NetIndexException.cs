@@ -17,6 +17,7 @@ namespace NetIndex.Core.Abstractions;
 ///   <item><term><see cref="NetIndexOcrNotInstalledException"/></term><description>OCR package not available.</description></item>
 ///   <item><term><see cref="NetIndexProviderException"/></term><description>Provider failures (e.g., LLM, embedding).</description></item>
 ///   <item><term><see cref="NetIndexStorageException"/></term><description>Vector store failures.</description></item>
+///   <item><term><see cref="NetIndexDocumentLoadException"/></term><description>A file a document loader cannot read.</description></item>
 /// </list>
 /// </remarks>
 public abstract class NetIndexException : Exception

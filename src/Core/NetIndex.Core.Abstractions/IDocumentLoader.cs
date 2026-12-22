@@ -60,3 +60,13 @@ public sealed record DocxFormat;
 /// Marker type for Markdown format loaders.
 /// </summary>
 public sealed record MarkdownFormat;
+
+/// <summary>
+/// Marker type for loaders of internet mail files (<c>.eml</c>, RFC 5322).
+/// </summary>
+public sealed record EmlFormat;
+
+/// <summary>
+/// Marker type for loaders of Outlook message files (<c>.msg</c>).
+/// </summary>
+public sealed record MsgFormat;

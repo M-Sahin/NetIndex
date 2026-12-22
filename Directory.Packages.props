@@ -67,6 +67,13 @@
     <!-- DOCX and Markdown ingestion -->
     <PackageVersion Include="DocumentFormat.OpenXml" Version="3.5.1" />
 
+    <!-- Mail ingestion. What NetIndex.Ingestion.Mail brings is listed, with its licence, in THIRD-PARTY-NOTICES.md.
+         NetIndex.Ingestion.Mail pins its whole graph (CentralPackageTransitivePinningEnabled), so a new
+         transitive package shows up as a failing MailPackageContractTests before it can ship. -->
+    <PackageVersion Include="MimeKit.Core" Version="5.1.1" />
+    <!-- Tests only: writes the .msg files that the mail tests read. MPL-2.0; no package brings it. -->
+    <PackageVersion Include="OpenMcdf" Version="3.4.0" />
+
     <!-- OpenTelemetry host-wiring (AspNetCore integration only — keep off Core packages) -->
     <PackageVersion Include="OpenTelemetry.Api" Version="1.15.3" />
 

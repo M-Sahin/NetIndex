@@ -229,7 +229,7 @@ public class DependencyGraphTests
     private static readonly string[] AllIngestionProjects = new[]
     {
         "NetIndex.Ingestion.Pdf", "NetIndex.Ingestion.Docx", "NetIndex.Ingestion.Markdown",
-        "NetIndex.Ingestion.Tesseract", "NetIndex.Ingestion"
+        "NetIndex.Ingestion.Tesseract", "NetIndex.Ingestion.Mail", "NetIndex.Ingestion"
     };
 
     [Fact]
@@ -318,7 +318,7 @@ public class DependencyGraphTests
             "NetIndex.Providers.OpenAI", "NetIndex.Providers.Ollama", "NetIndex.Providers.AzureOpenAI", "NetIndex.Providers.TextEmbeddingsInference",
             "NetIndex.Storage.InMemory", "NetIndex.Storage.Sqlite", "NetIndex.Storage.Pgvector",
             "NetIndex.Ingestion.Pdf", "NetIndex.Ingestion.Docx", "NetIndex.Ingestion.Markdown",
-            "NetIndex.Ingestion.Tesseract", "NetIndex.Ingestion"
+            "NetIndex.Ingestion.Tesseract", "NetIndex.Ingestion.Mail", "NetIndex.Ingestion"
         };
 
         foreach (var assembly in assemblies)

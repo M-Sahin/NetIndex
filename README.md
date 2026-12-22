@@ -88,7 +88,7 @@ Every stage is an interface. Swap implementations without touching application c
 
 | Stage | Interface | Included implementations |
 |---|---|---|
-| Ingestion | `IDocumentLoader<TFormat>` | PDF (iTextSharp), DOCX (OpenXml), Markdown, Tesseract OCR |
+| Ingestion | `IDocumentLoader<TFormat>` | PDF (iTextSharp), DOCX (OpenXml), Markdown, mail files (EML, MSG), Tesseract OCR |
 | Chunking | `IChunkingStrategy` | FixedSize, Recursive, Semantic |
 | Embedding | `IEmbeddingGenerator` | Ollama, OpenAI, Azure OpenAI |
 | Vector store | `IVectorStore` | InMemory, SQLite (sqlite-vec), pgvector |
@@ -160,6 +160,7 @@ NetIndex.Storage.Pgvector     — PostgreSQL with IVFFlat / HNSW indexes
 
 NetIndex.Ingestion.Pdf        — PDF text extraction
 NetIndex.Ingestion.Docx       — DOCX/OpenXml (body, tables, headers, footers)
+NetIndex.Ingestion.Mail       — EML and Outlook MSG (text, fields, attachments as raw parts)
 NetIndex.Ingestion.Markdown   — Markdown with YAML frontmatter extraction
 NetIndex.Ingestion.Tesseract  — OCR for scanned documents
 
@@ -216,7 +217,7 @@ dotnet test tests/NetIndex.Evaluation.Tests/NetIndex.Evaluation.Tests.csproj --f
 - [x] Core abstractions, pipeline orchestration, builder + DI
 - [x] Ollama, OpenAI, Azure OpenAI providers
 - [x] InMemory, SQLite, pgvector storage
-- [x] PDF, DOCX, Markdown ingestion + OCR
+- [x] PDF, DOCX, Markdown, EML/MSG ingestion + OCR
 - [x] FixedSize, Recursive, Semantic chunking
 - [x] Multi-tenant auth with deny-all default
 - [x] OpenTelemetry tracing, typed exception hierarchy

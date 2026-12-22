@@ -16,7 +16,7 @@ This registry maps canonical nouns to their corresponding interfaces, types, and
 | 8 | Query | `string` | Core.Abstractions | User question for semantic search | Plain string or RagQuery DTO |
 | 9 | Provider | `IEmbeddingGenerator`, `IChatClient` | Providers.* | External LLM/embedding service | Package per provider |
 | 10 | Store | `IVectorStore` | Storage.* | Vector persistence backend | Package per implementation |
-| 11 | Loader | `IDocumentLoader<TFormat>` | Ingestion.* | Document format parser | Package per format |
+| 11 | Loader | `IDocumentLoader<TFormat>` | Ingestion.* | Document format parser | Package per format, or per format family (`Ingestion.Mail`: EML and MSG) |
 | 12 | Resolver | `ITenantResolver` | Core.Abstractions | Authorization context (tenant ID, claims) | Pluggable, deny-all default |
 | 13 | Orchestrator | `NetIndexPipeline` | Core | Coordinator of all pipeline stages | Facade over builders/providers |
 | 14 | Context | `NetIndexContext` | Core | Runtime pipeline state | Contains provider instances |
@@ -25,7 +25,7 @@ This registry maps canonical nouns to their corresponding interfaces, types, and
 | 17 | Reranker | `IDocumentReranker` | Core.Abstractions | Re-rank retrieved chunks by relevance | Future expansion point |
 | 18 | Metadata | `TMetadata` | Generic | Document-attached custom data | Preserves user context |
 | 19 | Scope | Folder structure | src/{Category}/ | Logical grouping (Core, Providers, Storage) | `src/Core/`, `src/Providers/Ollama/` |
-| 20 | Exception | `NetIndex{Concern}Exception` | Core.Abstractions | Typed error with context | Hierarchy: Config, Auth, Provider, Storage, OCR |
+| 20 | Exception | `NetIndex{Concern}Exception` | Core.Abstractions | Typed error with context | Hierarchy: Config, Auth, Provider, Storage, OCR, DocumentLoad |
 | 21 | Extractor | `IVisionExtractor` | Core.Abstractions | OCR contract for image/scanned-PDF text extraction | `Use{Feature}(...)` extension in provider package |
 | 22 | Tool | `ToolDefinition`, `ToolCall`, `ToolResult`, `ToolStep` | Core.Abstractions | A caller-defined tool the model may request through `IChatClient.CompleteAsync`; the caller executes it, never the engine | Immutable records, `Tool{Role}` |
 | 23 | Turn | `ChatTurnRequest`, `ChatTurn` | Core.Abstractions | One request/reply exchange with the chat port (`IChatClient.CompleteAsync`) | Immutable records, `ChatTurn{Role}` |
@@ -102,5 +102,5 @@ Before committing, verify:
 
 **Violations of this registry require consensus before implementation.**
 
-Last Updated: 2026-12-02 (nouns 22 Tool and 23 Turn added for tool calling, pending consensus in the 0.9.8 PR)  
+Last Updated: 2026-12-22 (noun 11 Loader may cover a format family, noun 20 Exception gains DocumentLoad, pending consensus in the 0.9.9 PR)  
 Status: ✅ FROZEN

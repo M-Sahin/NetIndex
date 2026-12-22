@@ -94,7 +94,7 @@ Core.Abstractions → System.* only
     AspNetCore
     Providers.* (Ollama, OpenAI, AzureOpenAI)
     Storage.* (InMemory, Sqlite, Pgvector)
-    Ingestion.* (Pdf, Docx, Tesseract)
+    Ingestion.* (Pdf, Docx, Mail, Tesseract)
     Integrations.* (SemanticKernel)
 ```
 
