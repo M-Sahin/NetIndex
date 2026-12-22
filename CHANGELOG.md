@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-22
+
+### Added
+
+- `NetIndex.Ingestion.Mail`: a new package that loads mail files, `.eml` (`EmlDocumentLoader`, marker `EmlFormat`) and Outlook `.msg` (`MsgDocumentLoader`, marker `MsgFormat`), registered with `UseMailDocumentLoaders()`. A message becomes one `MailDocument`: the content is the subject line and the body text (plain, or HTML or RTF reduced to text); subject, sender, recipients, sent date, message id and in-reply-to are in `MailMetadata` and in the flat metadata. Blind-copy recipients are never read.
+- A `MailDocument` carries its PDF, DOCX and Markdown attachments as raw parts with a stable place (`"2"`, `"3/1"`), its attached messages as documents of their own, and a list of every skipped part with the reason. `MailAttachmentLoader` turns the attachments into documents with whichever loaders are registered, each with its parent's ids and its place.
+- Everything a hostile file can grow has a limit (`MailLoaderOptions`: file size, nested messages, MIME depth, attachments, attachment size, body length). The loaders fetch nothing, decrypt nothing and write no file. They check no signature either: a certificate check would connect to an address that the sender chose. The flags `encrypted`, `signed`, `opaque-signed`, `truncated` and `incomplete` say what a reader has to know.
+- `NetIndexDocumentLoadException` in `NetIndex.Core.Abstractions`, with a `Reason` (`Malformed`, `TooLarge`, `UnsupportedCharset`, `UnsupportedContent`): the one error for a file that cannot be read. The existing loaders do not use it and behave as before. NOUNS.md extends nouns 11 (Loader) and 20 (Exception).
+- `THIRD-PARTY-NOTICES.md` lists every package that `NetIndex.Ingestion.Mail` brings, with its version and licence. A test holds the list and the restored packages together.
+
 ## [0.9.8] - 2026-12-02
 
 ### Added
