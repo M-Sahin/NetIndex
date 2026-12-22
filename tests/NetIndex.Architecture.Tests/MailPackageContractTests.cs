@@ -24,6 +24,13 @@ public class MailPackageContractTests
         "System.Memory", "System.Numerics.Vectors", "System.Runtime.CompilerServices.Unsafe",
     ];
 
+    private static readonly string[] AllowedAssemblies =
+    [
+        "Microsoft.Extensions.DependencyInjection.Abstractions", "Microsoft.Extensions.Options", "MimeKit.Core",
+        "NetIndex.Core.Abstractions", "System.Collections", "System.Linq", "System.Memory", "System.Runtime",
+        "System.Text.Encoding.CodePages", "System.Text.Encoding.Extensions", "System.Threading",
+    ];
+
     [Fact]
     public void ResolvedPackages_AreTheOnesInTheNotices()
     {
@@ -48,12 +55,11 @@ public class MailPackageContractTests
     [Fact]
     public void Assembly_ReferencesNoNetworkingAndNoCertificates()
     {
-        // System.Net covers System.Net.Http and System.Net.Sockets, and everything built on them.
-        var references = Assembly.Load(PackageName).GetReferencedAssemblies().Select(a => a.Name!).ToArray();
+        // A list of what is allowed, because more than System.Net.Http and System.Net.Sockets can connect: loading XML from
+        // an address does, or starting a program. Before adding a name here, find out what is in it.
+        var references = Assembly.Load(PackageName).GetReferencedAssemblies().Select(a => a.Name!);
 
-        Assert.Contains("MimeKit.Core", references);
-        Assert.DoesNotContain(references, name => name.StartsWith("System.Net", StringComparison.Ordinal)
-            || name.StartsWith("System.Security.Cryptography", StringComparison.Ordinal) || name == "System.Diagnostics.Process");
+        Assert.Equal(AllowedAssemblies.Order(StringComparer.Ordinal), references.Order(StringComparer.Ordinal));
     }
 
     [Fact]

@@ -119,10 +119,7 @@ internal static class EmlReader
     {
         address = FieldText.Clean(FieldText.Field(address)?.Trim('\'', '<', '>', ' '));
         name = FieldText.Field(name);
-        while (name is ['"', .., '"'] or ['\'', .., '\''])
-        {
-            name = FieldText.Clean(name[1..^1]);
-        }
+        name = WithoutQuotes(name);
 
         // Some programs put the address where the name belongs.
         if (address is null && name is not null && name.IndexOf('@') is > 0 and var at && at == name.LastIndexOf('@') && at < name.Length - 1
@@ -137,6 +134,18 @@ internal static class EmlReader
         }
 
         return name is null && address is null ? null : new MailParticipant(name, address);
+    }
+
+    /// <summary>Takes off the quotes around a name, however many; in one pass, because a sender can write 65,000.</summary>
+    private static string? WithoutQuotes(string? name)
+    {
+        var inner = name.AsSpan();
+        while (inner is ['"', .., '"'] or ['\'', .., '\''])
+        {
+            inner = inner[1..^1].Trim();
+        }
+
+        return inner.Length == (name?.Length ?? 0) ? name : FieldText.Clean(inner.ToString());
     }
 
     /// <summary>

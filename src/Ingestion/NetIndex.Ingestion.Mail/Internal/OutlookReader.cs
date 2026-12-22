@@ -186,15 +186,16 @@ internal sealed class OutlookReader
         }
 
         // Old versions put a title above them: "Microsoft Mail Internet Headers Version 2.0".
-        text = text.Trim();
-        while (text.IndexOf('\n') is var end and > 0 && text.AsSpan(0, end).IndexOfAny(": ") is var at && (at < 0 || text[at] == ' '))
+        var rest = text.AsSpan().Trim();
+        while (rest.IndexOf('\n') is var end and > 0 && rest[..end].IndexOfAny(": ") is var at && (at < 0 || rest[at] == ' '))
         {
-            text = text[(end + 1)..].TrimStart();
+            Context.CancellationToken.ThrowIfCancellationRequested();
+            rest = rest[(end + 1)..].TrimStart();
         }
 
         try
         {
-            return EmlReader.ReadTransportHeaders(Encoding.UTF8.GetBytes(text + "\r\n\r\n"), Context);
+            return EmlReader.ReadTransportHeaders(Encoding.UTF8.GetBytes(string.Concat(rest, "\r\n\r\n")), Context);
         }
         catch (FormatException)
         {
@@ -247,7 +248,10 @@ internal sealed class OutlookReader
         var limit = (int)Math.Min(2 * HtmlReducer.InputLimit(_bodyLimit), int.MaxValue / 2);
         if (_properties.Bytes(0x1013, limit, out cut) is { } bytes)
         {
-            return TextDecoding.Open(() => new MemoryStream(bytes, writable: false), MailCharsets.Find(_properties.Number(0x3FDE) ?? 0), html: true, Context.CancellationToken);
+            // Named UTF-16, but it starts with two characters of one byte each: then it is not, and has to be found out.
+            var codePage = _properties.Number(0x3FDE) ?? 0;
+            codePage = OutlookProperties.IsWide(codePage) && bytes is [not (0 or 0xFE or 0xFF), not (0 or 0xFE or 0xFF), ..] ? 0 : codePage;
+            return TextDecoding.Open(() => new MemoryStream(bytes, writable: false), MailCharsets.Find(codePage), html: true, Context.CancellationToken);
         }
 
         return _properties.Text(0x1013, limit, strict: true, out cut) is { } text ? new StringReader(text) : null;

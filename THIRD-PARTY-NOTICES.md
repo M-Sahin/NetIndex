@@ -12,14 +12,15 @@ Versions as restored; each licence as stated in the package itself, unless the r
 
 | Package | Version | Licence | Publisher | Why it is here |
 |---|---|---|---|---|
-| [MimeKit.Core](https://github.com/jstedfast/MimeKit) | 5.1.1 | MIT | Jeffrey Stedfast | Reads `.eml`, HTML and RTF |
+| [MimeKit.Core](https://github.com/jstedfast/MimeKit) | 5.1.1 | MIT | Jeffrey Stedfast | Reads `.eml`; HTML, RTF and headers in `.msg` |
 | [Microsoft.Extensions.DependencyInjection.Abstractions](https://github.com/dotnet/dotnet) | 10.0.3 | MIT | Microsoft | In every NetIndex package (1) |
 | [Microsoft.Extensions.Options](https://github.com/dotnet/dotnet) | 10.0.3 | MIT | Microsoft | In most NetIndex packages (1) |
 | [Microsoft.Extensions.Primitives](https://github.com/dotnet/dotnet) | 10.0.3 | MIT | Microsoft | By Microsoft.Extensions.Options (1) |
 
 (1) Not new with this package.
 
-Outlook `.msg` files are read by NetIndex's own code, without a library.
+The Outlook `.msg` format is read by NetIndex's own code. MimeKit.Core reads what is inside: HTML, RTF, signed mail and
+original headers.
 
 ### Only in the tests
 

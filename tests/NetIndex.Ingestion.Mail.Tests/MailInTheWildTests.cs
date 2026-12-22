@@ -260,6 +260,36 @@ public class MailInTheWildTests
     }
 
     [Theory]
+    [InlineData(null, 65001, 1252, "Gr\u00FC\u00DFe")]
+    [InlineData(null, 65001, 65001, "Gr\u00FC\u00DFe")]
+    [InlineData(0, 1251, 1251, "\u041F\u043B\u0430\u043D")]
+    [InlineData(1200, 1251, 1251, "\u041F\u043B\u0430\u043D")]
+    [InlineData(1251, 65001, 1251, "\u041F\u043B\u0430\u043D")]
+    [InlineData(null, 1200, 1252, "Gr\u00FC\u00DFe")]
+    public async Task Text_of_an_old_outlook_file_is_read_whatever_code_page_it_namesAsync(int? messageCodePage, int sentCodePage, int real, string text)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var encoding = Encoding.GetEncoding(real);
+        var file = new Msg().Stream(0x001A, 0x001E, "IPM.Note"u8.ToArray()).Stream(0x0037, 0x001E, encoding.GetBytes(text)).Stream(0x1000, 0x001E, encoding.GetBytes(text)).Number(0x3FDE, sentCodePage);
+        if (messageCodePage is { } codePage)
+        {
+            file.Number(0x3FFD, codePage);
+        }
+
+        var mail = await Load.MsgAsync(file.Build());
+        mail.TypedMetadata.Subject.Should().Be(text);
+        mail.Content.Should().Be(text + "\n\n" + text);
+    }
+
+    [Fact]
+    public async Task Html_that_is_not_utf_16_is_not_read_as_itAsync()
+    {
+        const string html = "<p>Gr\u00FC\u00DFe";
+        (await Load.MsgAsync(Msg.Mail(subject: null).Number(0x3FDE, 1200).Bytes(0x1013, Encoding.UTF8.GetBytes(html)).Build())).Content.Should().Be("Gr\u00FC\u00DFe");
+        (await Load.MsgAsync(Msg.Mail(subject: null).Number(0x3FDE, 1200).Bytes(0x1013, Encoding.Unicode.GetBytes(html)).Build())).Content.Should().Be("Gr\u00FC\u00DFe");
+    }
+
+    [Theory]
     [InlineData("\u0001\u0005RE: Plan", "RE: Plan")]
     [InlineData("\u0001\u0001Plan", "Plan")]
     [InlineData("  Plan\0", "Plan")]

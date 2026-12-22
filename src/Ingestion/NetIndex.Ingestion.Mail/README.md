@@ -30,14 +30,14 @@ await foreach (var result in services.GetRequiredService<MailAttachmentLoader>()
 ## What is read
 
 - **Body:** the plain text when it has any, otherwise the HTML reduced to text, for `.msg` then the RTF. In HTML, scripts, styles, the head, comments, pictures, `datalist`, a `dialog` that is not open, and elements hidden by the `hidden` attribute, `display:none` or `visibility:hidden` are dropped; a link keeps its address in brackets, except for scripts, embedded data and places on the same page. Other ways to hide text (white on white, tiny fonts, style sheets) are not recognised: treat the content as untrusted text.
-- **Line breaks** of the plain text are kept as sent. Mail that marks its lines as flowed (`format=flowed`) is not joined up again.
+- **Line breaks** of the plain text are kept as sent, except that returns doubled on the way count once. Mail that marks its lines as flowed (`format=flowed`) is not joined up again.
 - **Characters nobody sees** are removed from the body, the subject and names: controls, zero-width spaces, Unicode tag characters and supplementary variation selectors (a rare form of a Japanese character becomes its usual form), and the ones that reverse the direction of text. Joiners and direction marks that some scripts need stay.
 - **Metadata holds names and mail addresses** of the sender and the recipients in To and Cc, under the `mail_*` keys (`MailMetadataKeys`). Whatever copies a document's metadata, onto chunks or into a log, copies personal data. The content holds none of it by itself, apart from what people wrote. Blind-copy recipients are never read. In the flat metadata `mail_to` and `mail_cc` are one text each, `; ` between people, a name in quotes when it holds a separator or looks like an address, and end at the last person who fits in 65,536 characters. To decide anything by address, use `TypedMetadata`. All of it is what the sender wrote: nobody checked it.
 - **Places:** `"2"` is the second attachment of the file, `"3/1"` the first attachment of the mail attached third. Skipped parts count.
 
 ## Outlook files
 
-`.msg` files are read by NetIndex's own code, written from Microsoft's published formats (MS-CFB, MS-OXMSG, MS-OXRTFCP), without a library. It was compared with two libraries for the format on thousands of generated files. **It has not been tried on files that Outlook itself saved.** If one of yours is read wrongly, please open an issue, without the mail.
+`.msg` files are read by NetIndex's own code, written from Microsoft's published formats (MS-CFB, MS-OXMSG, MS-OXRTFCP), not by a library for them. MimeKit helps with what is inside: HTML, RTF, signed mail and the original headers. The code was compared with two libraries for the format on thousands of generated files. **It has not been tried on files that Outlook itself saved.** If one of yours is read wrongly, please open an issue, without the mail.
 
 ## Limits
 
@@ -78,6 +78,6 @@ Not supported: `.pst`, `.mbox`, mailboxes on a server, decryption.
 
 ## Third-party packages
 
-MimeKit.Core 5.1.1 (MIT) reads `.eml`. With it come only packages that NetIndex uses anyway: Microsoft.Extensions.DependencyInjection.Abstractions, .Options and .Primitives 10.0.3 (MIT). `THIRD-PARTY-NOTICES.md` in the package has the details.
+MimeKit.Core 5.1.1 (MIT) reads `.eml`, and the HTML, RTF, signed mail and original headers inside `.msg`. With it come only packages that NetIndex uses anyway: Microsoft.Extensions.DependencyInjection.Abstractions, .Options and .Primitives 10.0.3 (MIT). `THIRD-PARTY-NOTICES.md` in the package has the details.
 
 [Full documentation and source →](https://github.com/M-Sahin/NetIndex#readme)

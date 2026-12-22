@@ -225,6 +225,29 @@ public class HostileMailTests
     }
 
     [Fact]
+    public async Task Fields_written_to_take_time_end_in_timeAsync()
+    {
+        // Half a megabyte of lines that are no header, in each of 20 messages; 100 names of nothing but quotes.
+        var lines = Encoding.Latin1.GetBytes(string.Concat(Enumerable.Repeat("a\n", 256 * 1024)));
+        var quotes = new string('"', 65_536);
+        var file = Msg.Mail().Body("x").Stream(0x007D, 0x001E, lines);
+        for (var i = 0; i < 20; i++)
+        {
+            file.Attached(Msg.Mail().Body("x").Stream(0x007D, 0x001E, lines));
+        }
+
+        for (var i = 0; i < 100; i++)
+        {
+            file.Recipient(1, quotes, "a@example.test");
+        }
+
+        var time = System.Diagnostics.Stopwatch.StartNew();
+        (await Load.MsgAsync(file.Build())).TypedMetadata.To.Should().HaveCount(100).And.OnlyContain(p => p.Name == null);
+        await Load.EmlAsync($"From: \"{string.Concat(Enumerable.Repeat("\\\"", 40_000))}\" <a@example.test>\r\nSubject: s\r\n\r\nx");
+        time.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10), "one such field took seconds before");
+    }
+
+    [Fact]
     public async Task Msg_that_lists_one_name_twice_is_malformedAsync()
     {
         var bytes = Msg.Mail().Body("x").File("one.pdf", [1]).File("two.pdf", [2]).Build();

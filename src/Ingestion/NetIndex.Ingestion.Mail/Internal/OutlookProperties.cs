@@ -37,11 +37,19 @@ internal sealed class OutlookProperties
             _fixed[(ushort)(tag >> 16)] = ((ushort)tag, BinaryPrimitives.ReadUInt64LittleEndian(properties.AsSpan(at + 8)));
         }
 
-        CodePage = Number(0x3FFD) ?? Number(0x3FDE) ?? inheritedCodePage;
+        // 0x3FFD is about these texts. 0x3FDE is about the mail as it was sent: a hint, and "UTF-8" there is often not true
+        // of them, so that is left to be found out.
+        var sent = Number(0x3FDE) is { } codePage and not 65001 ? Usable(codePage) : null;
+        CodePage = Usable(Number(0x3FFD)) ?? sent ?? (Number(0x3FDE) == 65001 ? null : inheritedCodePage);
     }
 
     /// <summary>Gets the code page of the texts that are not Unicode.</summary>
     public int? CodePage { get; }
+
+    /// <summary>Whether a code page has no characters of one byte. Texts that are not Unicode cannot be in it, whatever the file says.</summary>
+    public static bool IsWide(int codePage) => codePage is 1200 or 1201 or 12000 or 12001;
+
+    private static int? Usable(int? codePage) => codePage is { } value and not 0 && !IsWide(value) ? value : null;
 
     /// <summary>Gets whether a stream that is listed could not be read to its end.</summary>
     public bool Damaged { get; private set; }
