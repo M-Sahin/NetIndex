@@ -1,0 +1,259 @@
+using System.Text;
+
+namespace NetIndex.Ingestion.Mail.Tests;
+
+/// <summary>Mail as programs really write it: sloppy types, names and charsets, and Outlook files that lack a field.</summary>
+public class MailInTheWildTests
+{
+    private const string Pgp = "-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA8secretsecret\r\n-----END PGP MESSAGE-----";
+    private static readonly byte[] Enveloped = [0x30, 0x80, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x03, 0xA0, 0x80];
+    private static readonly byte[] Signed = [0x30, 0x80, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02, 0xA0, 0x80];
+
+    [Fact]
+    public async Task Body_with_a_file_name_is_still_the_bodyAsync()
+    {
+        var named = Eml.Text("<p>the body</p>", "text/html; charset=utf-8; name=\"body.html\"", "Content-Disposition: inline; filename=\"body.html\"\r\n");
+        foreach (var entity in (string[])[Eml.Multipart("mixed", named, Eml.Pdf()), Eml.Multipart("alternative", named), Eml.Multipart("related", named), Eml.Multipart("mixed", Eml.Multipart("related", named), Eml.Pdf())])
+        {
+            var mail = await Load.EmlAsync(Eml.Message(entity));
+            mail.Content.Should().Be("Quarterly plan\n\nthe body");
+            mail.Skipped.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task Named_text_beside_a_body_is_an_attachmentAsync()
+    {
+        var mail = await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("the body"), Eml.Text("notes", "text/plain; name=notes.txt"), Eml.Text("# md", "text/plain; name=a.md"))));
+
+        mail.Content.Should().Be("Quarterly plan\n\nthe body");
+        mail.Skipped.Should().ContainSingle().Which.Name.Should().Be("notes.txt");
+        mail.Attachments.Should().ContainSingle().Which.Name.Should().Be("a.md");
+        (await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("# md", "text/plain; name=a.md"))))).Attachments.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData("Content-Type: text\r\n", "the <b>body</b>")]
+    [InlineData("Content-Type:\r\n", "the <b>body</b>")]
+    [InlineData("Content-Type: html\r\n", "the body")]
+    public async Task Broken_content_type_is_read_as_textAsync(string header, string expected)
+    {
+        (await Load.EmlAsync("Subject: s\r\n" + header + "\r\nthe <b>body</b>")).Content.Should().Be("s\n\n" + expected);
+        (await Load.EmlAsync("Subject: s\r\n" + Eml.Multipart("mixed", header + "\r\nthe <b>body</b>"))).Content.Should().Be("s\n\n" + expected);
+    }
+
+    [Theory]
+    [InlineData("multipart/mixed")]
+    [InlineData("multipart/alternative; boundary=wrong")]
+    public async Task Multipart_without_its_boundary_keeps_the_text_and_is_flaggedAsync(string type)
+    {
+        var mail = await Load.EmlAsync($"Subject: s\r\nContent-Type: {type}\r\n\r\nthe body\r\n");
+
+        mail.Content.Should().Be("s\n\nthe body");
+        mail.TypedMetadata.Flags.Should().Be(MailFlags.Incomplete);
+    }
+
+    [Theory]
+    [InlineData("\uFEFF")]
+    [InlineData("\u200B\r\n")]
+    [InlineData("\u00A0 \u2003")]
+    public async Task Plain_part_that_shows_nothing_gives_way_to_htmlAsync(string plain)
+    {
+        var eml = Encoding.UTF8.GetBytes(Eml.Message(Eml.Multipart("alternative", Eml.Text(plain), Eml.Html("<p>rich</p>"))));
+
+        (await Load.EmlAsync(eml)).Content.Should().Be("Quarterly plan\n\nrich");
+        (await Load.MsgAsync(Msg.Mail().Body(plain).Html("<p>rich</p>").Build())).Content.Should().Be("Quarterly plan\n\nrich");
+    }
+
+    [Theory]
+    [InlineData("unicode")]
+    [InlineData("utf-32")]
+    [InlineData("unicodeFFFE")]
+    public async Task Page_that_claims_a_wide_encoding_is_not_believedAsync(string charset)
+    {
+        var html = $"<meta http-equiv=Content-Type content=\"text/html; charset={charset}\"><p>Köln</p>";
+
+        (await Load.EmlAsync(Encoding.UTF8.GetBytes("Subject: s\r\nContent-Type: text/html\r\n\r\n" + html))).Content.Should().Be("s\n\nKöln");
+    }
+
+    [Theory]
+    [InlineData("iso-8859-9")]
+    [InlineData("latin5")]
+    [InlineData("iso_8859-9")]
+    public async Task Latin5_is_read_as_its_windows_code_pageAsync(string charset)
+    {
+        byte[] file = [.. Encoding.ASCII.GetBytes($"Subject: s\r\nContent-Type: text/plain; charset={charset}\r\n\r\n"), .. Encoding.GetEncoding(1254).GetBytes("Işık’ın 5 €")];
+
+        (await Load.EmlAsync(file)).Content.Should().Be("s\n\nIşık’ın 5 €");
+        (await Load.MsgAsync(Msg.Mail(subject: "s").Number(0x3FFD, 28599).Stream(0x1000, 0x001E, Encoding.GetEncoding(1254).GetBytes("Işık’ın 5 €")).Build())).Content.Should().Be("s\n\nIşık’ın 5 €");
+    }
+
+    [Theory]
+    [InlineData("utf_8", 65001)]
+    [InlineData("\"utf-8; format=flowed\"", 65001)]
+    [InlineData("utf8mb4", 65001)]
+    [InlineData("latin-1", 1252)]
+    [InlineData("l1", 1252)]
+    [InlineData("ansi", 1252)]
+    public async Task Sloppy_charset_names_are_understoodAsync(string charset, int codePage)
+    {
+        byte[] file = [.. Encoding.ASCII.GetBytes($"Subject: s\r\nContent-Type: text/plain; charset={charset}\r\n\r\n"), .. Encoding.GetEncoding(codePage).GetBytes("Köln")];
+
+        (await Load.EmlAsync(file)).Content.Should().Be("s\n\nKöln");
+    }
+
+    [Fact]
+    public async Task Message_that_is_only_a_protected_part_is_flagged_in_either_formatAsync()
+    {
+        const string pgpType = "application/pgp-encrypted";
+        MailDocument[] encrypted =
+        [
+            await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text(" "), Eml.File("version.asc", pgpType, [1]), Eml.File("encrypted.asc", "application/octet-stream", [1])))),
+            await Load.MsgAsync(Msg.Mail().File("version.asc", [1], pgpType).File("encrypted.asc", [1], "application/octet-stream").Build()),
+            await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.File("smime.p7m", "application/pkcs7-mime", Enveloped)))),
+            await Load.MsgAsync(Msg.Mail().File("smime.p7m", Enveloped, "application/pkcs7-mime").Build()),
+            await Load.MsgAsync(Msg.Mail("IPM.Note.SMIME").File("smime.p7m", Enveloped, "application/pkcs7-mime").File("b.png", [1]).Build()),
+            await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.File("message.rpmsg", "application/x-microsoft-rpmsg-message", [1])))),
+        ];
+
+        foreach (var mail in encrypted)
+        {
+            mail.TypedMetadata.Flags.Should().Be(MailFlags.Encrypted);
+            mail.Content.Should().Be("Quarterly plan");
+            mail.Skipped[0].ReasonCode.Should().Be("encrypted");
+        }
+    }
+
+    [Fact]
+    public async Task Protected_file_attached_to_a_readable_mail_does_not_flag_itAsync()
+    {
+        foreach (var cms in (byte[][])[Enveloped, Signed])
+        {
+            var file = Eml.File("contract.pdf.p7m", "application/pkcs7-mime", cms);
+            foreach (var mail in (MailDocument[])[
+                await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", file, Eml.Text("the real body")))),
+                await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("the real body"), file))),
+                await Load.MsgAsync(Msg.Mail().Body("the real body").File("contract.pdf.p7m", cms, "application/pkcs7-mime").Build())])
+            {
+                mail.Content.Should().Be("Quarterly plan\n\nthe real body");
+                mail.TypedMetadata.Flags.Should().Be(MailFlags.None);
+                mail.Skipped.Should().ContainSingle();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Pgp_block_below_a_greeting_is_left_outAsync()
+    {
+        foreach (var mail in (MailDocument[])[await Load.EmlAsync(Eml.Message(Eml.Text($"Hi, see below\r\n{Pgp}\r\nBye"))), await Load.MsgAsync(Msg.Mail().Body($"Hi, see below\r\n{Pgp}\r\nBye").Build())])
+        {
+            mail.Content.Should().Be("Quarterly plan\n\nHi, see below\n\nBye");
+            mail.TypedMetadata.Flags.Should().Be(MailFlags.Encrypted);
+        }
+
+        (await Load.EmlAsync(Eml.Message(Eml.Text("They start with -----BEGIN PGP MESSAGE----- as you know")))).TypedMetadata.Flags.Should().Be(MailFlags.None);
+    }
+
+    [Fact]
+    public async Task Attached_mail_keeps_its_file_name_and_typeAsync()
+    {
+        var eml = (await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("x"), Eml.Attached("Subject: in\r\n\r\nx", "invoice-thread.eml"), Eml.Attached("Subject: in\r\n\r\nx"))))).AttachedMessages;
+        var msg = (await Load.MsgAsync(Msg.Mail().Body("x").File("dir/in.eml", "Subject: in\r\n\r\nx"u8.ToArray()).Build())).AttachedMessages;
+
+        eml[0].Name.Should().Be("invoice-thread.eml");
+        eml[0].ContentType.Should().Be("message/rfc822");
+        eml[0].Metadata["file_name"].Should().Be("invoice-thread.eml");
+        eml[1].Name.Should().BeNull();
+        eml[1].Metadata.Should().NotContainKey("file_name");
+        msg[0].Name.Should().Be("in.eml");
+    }
+
+    [Fact]
+    public async Task Attached_message_that_is_no_mail_is_skippedAsync()
+    {
+        foreach (var inner in (string[])["this is no mail at all\r\n", "\r\n", ""])
+        {
+            var mail = await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("x"), Eml.Attached(inner))));
+            mail.AttachedMessages.Should().BeEmpty();
+            mail.Skipped.Should().ContainSingle().Which.ReasonCode.Should().Be("malformed");
+        }
+    }
+
+    [Fact]
+    public async Task Outlook_file_takes_what_it_lacks_from_the_original_headersAsync()
+    {
+        const string headers = "From: Ada <ada@example.test>\r\nTo: Bob <bob@example.test>\r\nCc: Dan <dan@example.test>\r\nBcc: Eve <eve@example.test>\r\n"
+            + "Date: Tue, 01 Dec 2026 10:15:00 +0100\r\nMessage-ID: <one@example.test>\r\nIn-Reply-To: <a@x.test> <b@x.test>\r\n";
+        foreach (var title in (string[])["", "Microsoft Mail Internet Headers Version 2.0\r\n"])
+        {
+            var mail = await Load.MsgAsync(Msg.Mail().Text(0x0042, "Ada").Text(0x0064, "EX").Text(0x0065, "/O=ORG/CN=ADA").Text(0x007D, title + headers).Body("x").Build());
+            var fields = mail.TypedMetadata;
+
+            fields.Sender.Should().Be(new MailParticipant("Ada", "ada@example.test"));
+            fields.To.Should().Equal(new MailParticipant("Bob", "bob@example.test"));
+            fields.Cc.Should().Equal(new MailParticipant("Dan", "dan@example.test"));
+            fields.MessageId.Should().Be("one@example.test");
+            fields.InReplyTo.Should().Be("a@x.test");
+            fields.SentAt.Should().Be(new DateTimeOffset(2026, 12, 1, 9, 15, 0, TimeSpan.Zero));
+            string.Join(' ', mail.Metadata.Values).Should().NotContain("eve");
+        }
+
+        (await Load.MsgAsync(Msg.Mail().Text(0x1042, "<a@x.test> <b@x.test>").Body("x").Build())).TypedMetadata.InReplyTo.Should().Be("a@x.test");
+        (await Load.MsgAsync(Msg.Mail().Text(0x0042, "Ada").Text(0x0C1A, "Ada").Text(0x5D01, "ada@example.test").Body("x").Build()))
+            .TypedMetadata.Sender.Should().Be(new MailParticipant("Ada", "ada@example.test"));
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(0x0CB34557A3DD4000L)]
+    [InlineData(2650467743999999999L)]
+    [InlineData(long.MaxValue)]
+    [InlineData(-1L)]
+    public async Task Outlook_date_that_means_nothing_is_no_dateAsync(long fileTime)
+        => (await Load.MsgAsync(Msg.Mail().Date(0x0039, fileTime).Body("x").Build())).TypedMetadata.SentAt.Should().BeNull();
+
+    [Theory]
+    [InlineData("From: root (Cron Daemon)", "root (Cron Daemon)", null)]
+    [InlineData("From : Ada <ada@example.test>", "Ada", "ada@example.test")]
+    [InlineData("From: \"John \\\"Jack\\\"\" <j@example.test>", "John \"Jack\"", "j@example.test")]
+    [InlineData("From: \"'Ada'\" <ada@example.test>", "Ada", "ada@example.test")]
+    [InlineData("From: The Smiths' <s@example.test>", "The Smiths'", "s@example.test")]
+    [InlineData("From: Doe, John <john@example.test>", "Doe, John", "john@example.test")]
+    public async Task Odd_senders_are_keptAsync(string header, string name, string? address)
+        => (await Load.EmlAsync(header + "\r\nSubject: s\r\n\r\nx")).TypedMetadata.Sender.Should().Be(new MailParticipant(name, address));
+
+    [Fact]
+    public async Task Missing_padding_is_no_missing_end_but_a_missing_inner_boundary_isAsync()
+    {
+        const string unpadded = "Content-Type: application/pdf; name=a.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nQUJDRA\r\n";
+        var inner = Eml.MultipartNamed("alternative", "inner", Eml.Text("x")).Replace("--inner--\r\n", string.Empty, StringComparison.Ordinal);
+
+        (await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("x"), unpadded, Eml.Pdf())))).TypedMetadata.Flags.Should().Be(MailFlags.None);
+        (await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", inner, Eml.Pdf())))).TypedMetadata.Flags.Should().Be(MailFlags.Incomplete);
+        (await Load.EmlAsync(Eml.Headers + unpadded.TrimEnd())).TypedMetadata.Flags.Should().Be(MailFlags.Incomplete);
+    }
+
+    [Fact]
+    public async Task Resource_half_of_a_mac_file_is_no_pdfAsync()
+    {
+        var mail = await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("x"), Eml.Multipart("appledouble", Eml.File("a.pdf", "application/applefile", [0]), Eml.Pdf("a.pdf")))));
+
+        mail.Attachments.Should().ContainSingle().Which.ContentType.Should().Be("application/pdf");
+        mail.Skipped.Should().ContainSingle().Which.ReasonCode.Should().Be("unsupported");
+    }
+
+    [Fact]
+    public async Task Fields_name_up_to_ten_thousand_people_in_either_formatAsync()
+    {
+        var people = Enumerable.Range(1, 11_000).Select(i => $"Person Number {i} <person{i}@example.test>").ToArray();
+        var eml = await Load.EmlAsync($"Subject: s\r\nTo: {string.Join(",\r\n ", people)}\r\n\r\nx");
+        var file = Msg.Mail().Body("x");
+        for (var i = 1; i <= 2_000; i++)
+        {
+            file.Recipient(1, $"Person Number {i}", $"person{i}@example.test");
+        }
+
+        eml.TypedMetadata.To.Should().HaveCount(10_000);
+        (await Load.MsgAsync(file.Build())).TypedMetadata.To.Should().HaveCount(2_000).And.OnlyHaveUniqueItems();
+    }
+}

@@ -75,6 +75,76 @@ public class HostileMailTests
     }
 
     [Fact]
+    public async Task Msg_with_more_attachments_than_the_limit_gives_500_and_a_list_of_the_restAsync()
+    {
+        var file = Msg.Mail().Body("x");
+        for (var i = 1; i <= 1_500; i++)
+        {
+            file.File($"{i}.pdf", [1]);
+        }
+
+        var mail = await Load.MsgAsync(file.Build());
+        mail.Attachments.Should().HaveCount(500);
+        mail.Attachments[499].Name.Should().Be("500.pdf");
+        mail.Skipped.Should().HaveCount(1_000).And.OnlyContain(s => s.ReasonCode == "limit");
+    }
+
+    [Fact]
+    public async Task Containers_that_offer_alternatives_at_every_level_end_in_timeAsync()
+    {
+        var entity = Eml.Multipart("mixed", [Eml.Pdf(), .. Enumerable.Repeat("Content-Type: image/png\r\n\r\n", 20_000)]);
+        for (var i = 0; i < 15; i++)
+        {
+            entity = Eml.Multipart("mixed", Eml.Multipart("alternative", entity));
+        }
+
+        (await Load.EmlAsync(Eml.Message(entity))).Attachments.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Mime_levels_are_counted_through_encoded_filesAsync()
+    {
+        var inner = Encoding.ASCII.GetBytes(Eml.DeepMultipart(20));
+        var outer = Eml.File("in.eml", "application/octet-stream", inner);
+        for (var i = 0; i < 20; i++)
+        {
+            outer = Eml.Multipart("mixed", outer);
+        }
+
+        var mail = await Load.EmlAsync(Eml.Message(outer));
+        mail.AttachedMessages.Should().BeEmpty();
+        mail.Skipped.Should().ContainSingle().Which.ReasonCode.Should().Be("malformed");
+        (await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.File("in.eml", "application/octet-stream", inner))))).AttachedMessages.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Headers_beyond_their_total_are_too_largeAsync()
+    {
+        var line = new string('x', 1_000_000);
+        (await Load.FailureAsync(() => Load.EmlAsync("Subject: s\r\nTo: " + new StringBuilder().Insert(0, "a@b,", 1_100_000) + "\r\n\r\nx"))).Should().Be(DocumentLoadFailureReason.TooLarge);
+        (await Load.FailureAsync(() => Load.EmlAsync("Subject: s\r\n" + new StringBuilder().Insert(0, $"X: {line}\r\n", 20) + "\r\nx"))).Should().Be(DocumentLoadFailureReason.TooLarge);
+        (await Load.EmlAsync($"Subject: {line}\r\n\r\nx")).TypedMetadata.Subject.Should().HaveLength(65_536);
+    }
+
+    [Fact]
+    public async Task Addresses_in_outlook_files_count_over_all_levelsAsync()
+    {
+        // Small on disk, but every message keeps its own list of thousands of people.
+        foreach (var (property, text) in (IEnumerable<(ushort, string)>)[(0x0E04, new StringBuilder().Insert(0, "a;", 30_000).ToString()), (0x007D, "To: " + new StringBuilder().Insert(0, "a@b,", 60_000))])
+        {
+            var file = Msg.Mail().Body("x");
+            for (var i = 0; i < 100; i++)
+            {
+                file.Attached(Msg.Mail().Body("in").Text(property, text));
+            }
+
+            var mail = await Load.MsgAsync(file.Build());
+            mail.AttachedMessages.Should().HaveCountGreaterThan(10).And.HaveCountLessThan(100);
+            mail.Skipped.Should().NotBeEmpty().And.OnlyContain(s => s.ReasonCode == "too-large");
+        }
+    }
+
+    [Fact]
     public async Task Attachment_limit_covers_the_whole_treeAsync()
     {
         var inner = Msg.Mail(subject: "in").Body("x").File("1.pdf", [1]).File("2.pdf", [1]).File("3.pdf", [1]);

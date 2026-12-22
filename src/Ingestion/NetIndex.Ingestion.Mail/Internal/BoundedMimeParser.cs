@@ -9,6 +9,7 @@ namespace NetIndex.Ingestion.Mail.Internal;
 internal sealed class BoundedMimeParser : MimeParser
 {
     private readonly MailDraft _draft;
+    private readonly long _length;
     private int _multiparts;
     private int _messages;
 
@@ -16,6 +17,7 @@ internal sealed class BoundedMimeParser : MimeParser
         : base(OptionsFor(draft), file, MimeFormat.Entity, MimeContentStorage.Source)
     {
         _draft = draft;
+        _length = file.Length;
         _multiparts = draft.MimeDepth;
         ComplianceLogger = new EndWatcher(this);
     }
@@ -29,9 +31,22 @@ internal sealed class BoundedMimeParser : MimeParser
     // A message below the last level is skipped as a whole; what it holds must not fail the file.
     private bool BelowLastLevel => _messages > _draft.RemainingLevels;
 
+    /// <summary>Parses, and tells a header that is too long from one that is broken.</summary>
+    public T Parse<T>(Func<BoundedMimeParser, T> parse)
+    {
+        try
+        {
+            return parse(this);
+        }
+        catch (FormatException exception) when (exception.Message.Contains("maximum header length", StringComparison.Ordinal))
+        {
+            throw MailFailure.TooLarge($"The mail file has a header of more than {MailReadContext.MaxHeaderBytes} bytes.", exception);
+        }
+    }
+
     protected override void OnHeaderRead(Header header, int beginLineNumber, CancellationToken cancellationToken)
     {
-        _draft.Context.CountHeader();
+        _draft.Context.CountHeader(header);
         base.OnHeaderRead(header, beginLineNumber, cancellationToken);
     }
 
@@ -87,7 +102,7 @@ internal sealed class BoundedMimeParser : MimeParser
 
         // Only a stop for what is skipped anyway: the limit that callers set is enforced above, and first.
         options.MaxMimeDepth = limits.MaxMimeDepth + limits.MaxMessageDepth + 8;
-        options.MaxHeaderLength = 256 * 1024;
+        options.MaxHeaderLength = MailReadContext.MaxHeaderBytes;
         return options;
     }
 
@@ -101,8 +116,13 @@ internal sealed class BoundedMimeParser : MimeParser
                     parser.EndMissing = true;
                     parser.Incomplete = true;
                     break;
+                case MimeComplianceViolation.MissingMultipartBoundary:
+                    parser.Incomplete = true;
+                    break;
+
+                // Some writers leave out the padding. It means a cut only where the file ends.
                 case MimeComplianceViolation.IncompleteBase64Quantum or MimeComplianceViolation.IncompleteUUEncodedLine
-                    or MimeComplianceViolation.IncompleteUUEncodedContent:
+                    or MimeComplianceViolation.IncompleteUUEncodedContent when issue.StreamOffset >= parser._length:
                     parser.Incomplete = true;
                     break;
             }

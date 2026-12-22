@@ -20,7 +20,7 @@ var mail = (MailDocument)await loader.LoadAsync("message.eml");
 mail.Content;                 // subject, empty line, body as text
 mail.TypedMetadata.Sender;    // also To, Cc, SentAt, MessageId, InReplyTo, Flags
 mail.Attachments;             // PDF, DOCX, Markdown: Place, Name, Size, OpenRead()
-mail.AttachedMessages;        // attached mails, already read, each a MailDocument
+mail.AttachedMessages;        // attached mails, already read, each a MailDocument with its own Name and Place
 mail.Skipped;                 // every other part, with the reason
 
 // Or let the registered loaders turn attachments into documents, each with its parent and place:
@@ -29,7 +29,8 @@ await foreach (var result in services.GetRequiredService<MailAttachmentLoader>()
 
 ## What is read
 
-- **Body:** the plain text when it has any, otherwise the HTML reduced to text, for `.msg` then the RTF. In HTML, scripts, styles, the head, comments, pictures, and elements hidden by the `hidden` attribute, `display:none` or `visibility:hidden` are dropped; a link keeps its address in brackets. Other ways to hide text (white on white, tiny fonts, style sheets) are not recognised: treat the content as untrusted text.
+- **Body:** the plain text when it has any, otherwise the HTML reduced to text, for `.msg` then the RTF. In HTML, scripts, styles, the head, comments, pictures, and elements hidden by the `hidden` attribute, `display:none` or `visibility:hidden` are dropped; a link keeps its address in brackets, except for scripts, embedded data and places on the same page. Other ways to hide text (white on white, tiny fonts, style sheets) are not recognised: treat the content as untrusted text.
+- **Line breaks** of the plain text are kept as sent. Mail that marks its lines as flowed (`format=flowed`) is not joined up again.
 - **Metadata holds names and mail addresses** of the sender and the recipients in To and Cc, under the `mail_*` keys (`MailMetadataKeys`). Whatever copies a document's metadata, onto chunks or into a log, copies personal data. The content holds none of it by itself, apart from what people wrote. Blind-copy recipients are never read.
 - **Places:** `"2"` is the second attachment of the file, `"3/1"` the first attachment of the mail attached third. Skipped parts count.
 
@@ -46,7 +47,9 @@ All in `MailLoaderOptions`.
 | One attachment | 100 MiB | skipped, `too-large` |
 | Body text of one message | 2,000,000 characters | cut there, flag `truncated` |
 
-Fixed bounds behind them: 50,000 parts or recipients and 250,000 header lines in one file (`TooLarge`); attached mail files that unpack to more than the file size limit in total (skipped, `too-large`); 10,000 recipients per field (the rest are left out); HTML or RTF of more than ten times the body limit, or with more than 10,000 elements open at once (cut, flag `truncated`).
+A mail attached as it is (`message/rfc822`), not as an encoded file, has no size of its own; what is attached to it is measured.
+
+Fixed bounds behind them, each over the whole file: 50,000 parts or recipient entries, 250,000 header lines, 16 MiB of headers, 4 MiB of senders and recipients (`TooLarge`); attached mail files that unpack to more than the file size limit in total (skipped, `too-large`); 10,000 recipients per field (the rest are left out); 65,536 characters for the subject or a name (cut); HTML or RTF of more than ten times the body limit, or with more than 10,000 elements open at once (cut, flag `truncated`).
 
 ## What is skipped, and what is flagged
 
@@ -54,17 +57,17 @@ A part without a document is listed in `Skipped` with its name and a reason (`Re
 
 | Flag | Meaning |
 |---|---|
-| `encrypted` | Not decrypted. Only the headers and the subject were read. |
+| `encrypted` | Not decrypted (S/MIME, PGP, Microsoft rights protection). Only the headers and the subject were read, and any readable text around a PGP block. |
 | `signed` | A signature is present. **It was not checked.** |
 | `opaque-signed` | The message is wrapped in its signature and was not unwrapped. Only the headers and the subject were read. |
 | `truncated` | The body was longer than the limit. |
-| `incomplete` | The file ends before the message does. A mail of a single text part has no end mark, so a cut in its text cannot be noticed. |
+| `incomplete` | The file ends before the message does, or a part of it has no end. A mail of a single text part has no end mark, so a cut in its text cannot be noticed. |
 
 **Signatures are never checked.** Checking a certificate makes the operating system fetch from addresses written in that certificate, chosen by whoever sent the mail. The loaders open no connection at all: no remote picture, no linked file, no certificate check.
 
 ## Errors
 
-A file that cannot be read fails with `NetIndexDocumentLoadException`, whose `Reason` is `Malformed`, `TooLarge`, `UnsupportedCharset` or `UnsupportedContent` (an Outlook file that is an appointment, a contact or a task). Cancellation and I/O errors pass through as they are. `LoadDirectoryAsync` reads the files of its own format (`.eml` or `.msg`) and goes on after a bad one; set `MailLoaderOptions.OnDirectoryFileFailed`, or you won't hear about it.
+A file that cannot be read fails with `NetIndexDocumentLoadException`, whose `Reason` is `Malformed`, `TooLarge`, `UnsupportedCharset` or `UnsupportedContent` (an Outlook file that is an appointment, a contact or a task). Cancellation and I/O errors pass through as they are. `LoadDirectoryAsync` reads the files of its own format (`.eml` or `.msg`) and goes on after a bad file or a sub-folder it cannot list; set `MailLoaderOptions.OnDirectoryFileFailed`, or you won't hear about it.
 
 Not supported: `.pst`, `.mbox`, mailboxes on a server, decryption.
 

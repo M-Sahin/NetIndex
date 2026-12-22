@@ -69,8 +69,8 @@ internal static class TextDecoding
             var length = value.IndexOfAny(" \t\r\n\"';/");
             var name = (length < 0 ? value : value[..length]).ToString();
 
-            // Whoever could be read this far is not UTF-16, whatever the page says.
-            return name.StartsWith("utf-16", StringComparison.OrdinalIgnoreCase) ? null : MailCharsets.FindOrNull(name);
+            // Whoever could be read this far is not UTF-16 or UTF-32, whatever the page says. Word writes "unicode".
+            return MailCharsets.FindOrNull(name) is { } encoding && encoding.CodePage is not (1200 or 1201 or 12000 or 12001) ? encoding : null;
         }
 
         return null;

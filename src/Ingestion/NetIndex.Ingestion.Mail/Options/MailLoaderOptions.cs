@@ -25,7 +25,7 @@ public sealed class MailLoaderOptions
 
     /// <summary>
     /// How deep multipart containers may nest, counted from the file down through attached messages. A deeper file fails
-    /// with <see cref="DocumentLoadFailureReason.Malformed"/>. Default is 32, range 1 to 200.
+    /// with <see cref="DocumentLoadFailureReason.Malformed"/>; an attached mail file that goes deeper is skipped. Default is 32, range 1 to 200.
     /// </summary>
     public int MaxMimeDepth { get; set; } = 32;
 
@@ -37,7 +37,8 @@ public sealed class MailLoaderOptions
 
     /// <summary>
     /// Maximum size of one attachment, in decoded bytes. A larger one is skipped with
-    /// <see cref="MailSkipReason.TooLarge"/>. Default is 100 MiB.
+    /// <see cref="MailSkipReason.TooLarge"/>. Default is 100 MiB. A message that is attached as it is, not as an encoded
+    /// file, has no size of its own: the limit holds for what is attached to it.
     /// </summary>
     public long MaxAttachmentSizeBytes { get; set; } = 100L * 1024 * 1024;
 
@@ -54,9 +55,9 @@ public sealed class MailLoaderOptions
     public bool IncludeSubjectInContent { get; set; } = true;
 
     /// <summary>
-    /// Called for each file that <see cref="IDocumentLoader{TFormat}.LoadDirectoryAsync"/> could not read, with the
-    /// file's path and the error. The directory load then goes on with the next file. Without a callback such a file is
-    /// left out silently, so set one when the caller has to know.
+    /// Called for each file or sub-folder that <see cref="IDocumentLoader{TFormat}.LoadDirectoryAsync"/> could not read,
+    /// with its path and the error. The directory load then goes on with the next one. Without a callback it is left out
+    /// silently, so set one when the caller has to know.
     /// </summary>
     public Action<string, Exception>? OnDirectoryFileFailed { get; set; }
 

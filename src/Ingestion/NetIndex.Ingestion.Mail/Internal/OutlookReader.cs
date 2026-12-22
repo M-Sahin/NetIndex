@@ -9,7 +9,6 @@ internal sealed class OutlookReader
     private const string RecipientPrefix = "__recip_version1.0_#";
     private const string AttachmentPrefix = "__attach_version1.0_#";
     private const int MaxTransportHeaderBytes = 512 * 1024;
-    private const int MaxDisplayRecipients = 10_000;
 
     private readonly Storage _storage;
     private readonly OutlookProperties _properties;
@@ -108,8 +107,12 @@ internal sealed class OutlookReader
     private MailMetadata ReadFields(OutlookFields fields, List<OutlookProperties> recipients)
     {
         var inReplyTo = FieldText.MessageId(_properties.Text(0x1042));
+        var to = Recipients(recipients, 1, 0x0E04);
+        var cc = Recipients(recipients, 2, 0x0E03);
+
+        // What Outlook did not keep, or keeps as an address inside an Exchange organisation, the original headers may tell.
         MailMetadata? headers = null;
-        if (fields.MessageId is null || inReplyTo is null || fields.SentAt is null || fields.Sender is null)
+        if (fields.MessageId is null || inReplyTo is null || fields.SentAt is null || fields.Sender?.Address is null || NoAddress(to) || NoAddress(cc))
         {
             headers = ReadTransportHeaders();
         }
@@ -117,21 +120,25 @@ internal sealed class OutlookReader
         return new MailMetadata
         {
             Subject = fields.Subject,
-            Sender = fields.Sender ?? headers?.Sender,
+            Sender = fields.Sender?.Address is null && headers?.Sender?.Address is not null ? headers.Sender : fields.Sender ?? headers?.Sender,
             SentAt = fields.SentAt ?? headers?.SentAt,
             MessageId = fields.MessageId ?? headers?.MessageId,
             InReplyTo = inReplyTo ?? headers?.InReplyTo,
-            To = Recipients(recipients, 1, 0x0E04),
-            Cc = Recipients(recipients, 2, 0x0E03),
+            To = NoAddress(to) && headers?.To.Count > 0 ? headers.To : to,
+            Cc = NoAddress(cc) && headers?.Cc.Count > 0 ? headers.Cc : cc,
         };
     }
+
+    private static bool NoAddress(List<MailParticipant> participants) => participants.All(p => p.Address is null);
 
     /// <summary>The recipients of one kind. The kind for blind copies is asked for nowhere.</summary>
     private List<MailParticipant> Recipients(List<OutlookProperties> recipients, int kind, ushort displayNames)
     {
         if (recipients.Count == 0)
         {
-            return (_properties.Text(displayNames) ?? string.Empty).Split(';', MaxDisplayRecipients)
+            var names = _properties.Text(displayNames) ?? string.Empty;
+            Context.CountAddresses(names.Length);
+            return names.Split(';', EmlReader.MaxParticipants)
                 .Select(name => EmlReader.ParticipantOf(name, null)).OfType<MailParticipant>().ToList();
         }
 
@@ -149,6 +156,10 @@ internal sealed class OutlookReader
             if (EmlReader.ParticipantOf(name, address?.Contains('@') == true ? address : null) is { } participant)
             {
                 found.Add(participant);
+                if (found.Count == EmlReader.MaxParticipants)
+                {
+                    break;
+                }
             }
         }
 
@@ -162,9 +173,16 @@ internal sealed class OutlookReader
             return null;
         }
 
+        // Old versions put a title above them: "Microsoft Mail Internet Headers Version 2.0".
+        text = text.Trim();
+        while (text.IndexOf('\n') is var end and > 0 && text.AsSpan(0, end).IndexOfAny(": ") is var at && (at < 0 || text[at] == ' '))
+        {
+            text = text[(end + 1)..].TrimStart();
+        }
+
         try
         {
-            return EmlReader.ReadTransportHeaders(Encoding.UTF8.GetBytes(text.Trim() + "\r\n\r\n"), Context.CancellationToken);
+            return EmlReader.ReadTransportHeaders(Encoding.UTF8.GetBytes(text + "\r\n\r\n"), Context);
         }
         catch (FormatException)
         {
@@ -174,7 +192,7 @@ internal sealed class OutlookReader
 
     private void ReadBody(OutlookFields fields)
     {
-        if (!string.IsNullOrWhiteSpace(fields.PlainBody))
+        if (fields.PlainBody is not null && !BodyReader.IsBlank(fields.PlainBody))
         {
             Append(fields.PlainBody, html: false, fields.PlainBodyCut);
         }
@@ -245,16 +263,10 @@ internal sealed class OutlookReader
             return false;
         }
 
-        switch (CmsContent.KindOf(start))
+        if (CmsContent.KindOf(start) is var kind and not CmsKind.Unknown)
         {
-            case CmsKind.Signed:
-                _draft.Flags |= MailFlags.OpaqueSigned;
-                _draft.Add(Part(attachment) with { Skip = MailSkipReason.Unsupported });
-                return true;
-            case CmsKind.Enveloped:
-                _draft.Flags |= MailFlags.Encrypted;
-                _draft.Add(Part(attachment) with { Skip = MailSkipReason.Encrypted });
-                return true;
+            _draft.AddProtected(Part(attachment), kind, isMessage: true);
+            return true;
         }
 
         // Text, then: the headers of a multipart/signed.
@@ -304,8 +316,18 @@ internal sealed class OutlookReader
             return;
         }
 
+        if (IsCms(part))
+        {
+            _draft.AddProtected(part, CmsContent.KindOf(attachment.Bytes(0x3701, CmsContent.Needed, out _) ?? []), isMessage: false);
+            return;
+        }
+
         _draft.Add(part);
     }
+
+    private static bool IsCms(SourcePart part)
+        => part.ContentType?.Split(';')[0].Trim().ToLowerInvariant() is "application/pkcs7-mime" or "application/x-pkcs7-mime"
+            || string.Equals(part.RawName, "smime.p7m", StringComparison.OrdinalIgnoreCase);
 
     private void ReadEmbedded(Storage message, MailDraft inner)
         => new OutlookReader(message, OutlookProperties.EmbeddedHeaderSize, _properties.CodePage, _cut, inner).Read();

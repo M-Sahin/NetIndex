@@ -100,12 +100,7 @@ internal sealed class HtmlReducer
         switch (name.ToLowerInvariant())
         {
             case "br":
-                if (_hidden == 0)
-                {
-                    _breaks = Math.Min(_breaks + 1, 2);
-                    _space = false;
-                }
-
+                LineBreak();
                 return true;
             case "hr":
                 Break(2);
@@ -148,8 +143,16 @@ internal sealed class HtmlReducer
     private void End(HtmlTagToken tag)
     {
         var name = tag.Name;
+        if (name.Equals("br", StringComparison.OrdinalIgnoreCase))
+        {
+            LineBreak();
+            return;
+        }
+
         if (!_nearest.TryGetValue(name, out var at) || at < 0)
         {
+            // By the HTML standard a paragraph that ends without a start is an empty one.
+            Break(name.Equals("p", StringComparison.OrdinalIgnoreCase) ? BreaksOf(name, KindOf(name)) : 0);
             return;
         }
 
@@ -249,6 +252,15 @@ internal sealed class HtmlReducer
         if (_linkText.Length <= MaxComparedLinkText && _nearest.TryGetValue("a", out var link) && link >= 0)
         {
             _linkText.Append(c);
+        }
+    }
+
+    private void LineBreak()
+    {
+        if (_hidden == 0)
+        {
+            _breaks = Math.Min(_breaks + 1, 2);
+            _space = false;
         }
     }
 
@@ -438,9 +450,9 @@ internal sealed class HtmlReducer
             return recipient.Length > 0 ? recipient : null;
         }
 
-        return address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || address.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            ? address
-            : null;
+        // A place on the same page, a script, or the target's own bytes: not an address.
+        string[] none = ["#", "javascript:", "vbscript:", "data:", "cid:"];
+        return address.Length == 0 || none.Any(start => address.StartsWith(start, StringComparison.OrdinalIgnoreCase)) ? null : address;
     }
 
     private bool TopIs(string name) => _open.Count > 0 && _open[^1].Name.Equals(name, StringComparison.OrdinalIgnoreCase);

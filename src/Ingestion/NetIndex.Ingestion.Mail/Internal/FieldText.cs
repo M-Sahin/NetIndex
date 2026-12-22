@@ -8,6 +8,7 @@ internal static class FieldText
 {
     public const string Unnamed = "unnamed";
     private const int MaxFileNameLength = 255;
+    private const int MaxFieldLength = 65_536;
 
     /// <summary>One line without control characters or runs of white space; <see langword="null"/> when nothing is left.</summary>
     public static string? Clean(string? value)
@@ -50,20 +51,30 @@ internal static class FieldText
         return text.Length == 0 ? null : text.ToString();
     }
 
-    /// <summary>A message id without its angle brackets.</summary>
-    public static string? MessageId(string? value) => Clean(Clean(value)?.Trim('<', '>', ' '));
+    /// <summary>As <see cref="Clean"/>, cut to 65,536 characters. The subject goes into the content.</summary>
+    public static string? Field(string? value) => Clean(value) is { } text ? Cut(text, MaxFieldLength) : null;
+
+    /// <summary>The first message id in a field, without its angle brackets.</summary>
+    public static string? MessageId(string? value)
+    {
+        if (Field(value) is not { } text)
+        {
+            return null;
+        }
+
+        var open = text.IndexOf('<');
+        var close = text.IndexOf('>', open + 1);
+        return Clean((close > open && open >= 0 ? text[(open + 1)..close] : text.TrimStart('<', '>', ' ').Split(' ')[0]).Trim('<', '>', ' '));
+    }
 
     /// <summary>The last segment of a name, without characters that hide what it is; cut to 255 characters.</summary>
     public static string FileName(string? value)
     {
-        var name = FullFileName(value);
-        if (name.Length <= MaxFileNameLength)
-        {
-            return name;
-        }
-
-        return name[..(char.IsHighSurrogate(name[MaxFileNameLength - 1]) ? MaxFileNameLength - 1 : MaxFileNameLength)];
+        return Cut(FullFileName(value), MaxFileNameLength);
     }
+
+    private static string Cut(string text, int length)
+        => text.Length <= length ? text : text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
 
     /// <summary>As <see cref="FileName"/>, before it is cut. Its extension is the one the sender gave.</summary>
     public static string FullFileName(string? value)

@@ -1,3 +1,4 @@
+using MimeKit;
 using NetIndex.Core.Abstractions;
 using NetIndex.Ingestion.Mail.Options;
 
@@ -15,8 +16,21 @@ internal sealed class MailReadContext(MailLoaderOptions options, Uri? sourceUri,
     /// <summary>Header lines that one file may hold.</summary>
     public const int MaxHeaders = 250_000;
 
+    /// <summary>
+    /// Bytes of headers that one file may hold.
+    /// </summary>
+    public const int MaxHeaderBytes = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Bytes of headers with addresses that one file may hold. A list of short addresses takes a hundred times its size
+    /// once it is parsed.
+    /// </summary>
+    public const int MaxAddressBytes = 4 * 1024 * 1024;
+
     private int _entities;
     private int _headers;
+    private long _headerBytes;
+    private long _addressBytes;
     private int _attachments;
     private long _attachedFileBytes;
 
@@ -40,11 +54,28 @@ internal sealed class MailReadContext(MailLoaderOptions options, Uri? sourceUri,
         }
     }
 
-    public void CountHeader()
+    public void CountHeader(Header header)
     {
-        if (++_headers > MaxHeaders)
+        var bytes = header.RawField.Length + header.RawValue.Length;
+        _headerBytes += bytes;
+        if (++_headers > MaxHeaders || _headerBytes > MaxHeaderBytes)
         {
-            throw MailFailure.TooLarge($"The mail file has more than {MaxHeaders} header lines.");
+            throw MailFailure.TooLarge($"The mail file has more than {MaxHeaders} header lines, or {MaxHeaderBytes} bytes of them.");
+        }
+
+        if (header.Id is HeaderId.From or HeaderId.Sender or HeaderId.ReplyTo or HeaderId.To or HeaderId.Cc or HeaderId.Bcc
+            or HeaderId.ResentFrom or HeaderId.ResentSender or HeaderId.ResentReplyTo or HeaderId.ResentTo or HeaderId.ResentCc or HeaderId.ResentBcc)
+        {
+            CountAddresses(bytes);
+        }
+    }
+
+    public void CountAddresses(int bytes)
+    {
+        _addressBytes += bytes;
+        if (_addressBytes > MaxAddressBytes)
+        {
+            throw MailFailure.TooLarge($"The mail file has more than {MaxAddressBytes} bytes of senders and recipients.");
         }
     }
 

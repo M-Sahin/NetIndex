@@ -11,6 +11,9 @@ internal static class PartFormat
             "application/pdf" or "application/x-pdf" => MailAttachmentFormat.Pdf,
             Docx => MailAttachmentFormat.Docx,
             "text/markdown" or "text/x-markdown" => MailAttachmentFormat.Markdown,
+
+            // The other half of a file from a Mac: what the Finder keeps about it, under the same name.
+            "application/applefile" => null,
             _ when HasExtension(name, ".pdf") => MailAttachmentFormat.Pdf,
             _ when HasExtension(name, ".docx") => MailAttachmentFormat.Docx,
             _ when HasExtension(name, ".md") || HasExtension(name, ".markdown") => MailAttachmentFormat.Markdown,

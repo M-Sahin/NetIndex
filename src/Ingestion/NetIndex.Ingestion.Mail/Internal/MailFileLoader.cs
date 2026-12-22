@@ -56,8 +56,7 @@ internal sealed class MailFileLoader
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var extension = _kind == MailFileKind.Eml ? ".eml" : ".msg";
-        var option = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
-        foreach (var path in Directory.EnumerateFiles(directoryPath, "*", option))
+        foreach (var path in Files(directoryPath, recursive, cancellationToken))
         {
             if (!path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
             {
@@ -78,6 +77,39 @@ internal sealed class MailFileLoader
             if (document is not null)
             {
                 yield return document;
+            }
+        }
+    }
+
+    /// <summary>The files of a folder, then those of its sub-folders. A sub-folder that cannot be listed is reported.</summary>
+    private IEnumerable<string> Files(string directoryPath, bool recursive, CancellationToken cancellationToken)
+    {
+        foreach (var file in Directory.EnumerateFiles(directoryPath))
+        {
+            yield return file;
+        }
+
+        var folders = new Queue<string>(recursive ? Directory.EnumerateDirectories(directoryPath) : []);
+        while (folders.TryDequeue(out var folder))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string[] files = [];
+            try
+            {
+                files = Directory.GetFiles(folder);
+                foreach (var inner in Directory.EnumerateDirectories(folder))
+                {
+                    folders.Enqueue(inner);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                _options.OnDirectoryFileFailed?.Invoke(folder, exception);
+            }
+
+            foreach (var file in files)
+            {
+                yield return file;
             }
         }
     }

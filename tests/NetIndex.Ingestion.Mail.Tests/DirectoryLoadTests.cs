@@ -24,6 +24,32 @@ public class DirectoryLoadTests
     }
 
     [Fact]
+    public async Task Sub_folder_that_cannot_be_listed_is_reported_and_the_rest_is_readAsync()
+    {
+        using var folder = new TempFolder();
+        foreach (var name in (string[])["a", "b", "c"])
+        {
+            folder.Write($"{name}/1.eml", Encoding.ASCII.GetBytes($"Subject: {name}\r\n\r\nx"));
+        }
+
+        // Gone by the time the loader gets there, which fails in the same way as a folder without the right to list it.
+        var failed = new List<string>();
+        var subjects = new List<string?>();
+        await foreach (var document in Load.EmlLoader(new MailLoaderOptions { OnDirectoryFileFailed = (path, _) => failed.Add(path) }).LoadDirectoryAsync(folder.FullPath))
+        {
+            subjects.Add(((MailDocument)document).TypedMetadata.Subject);
+            var next = Path.Combine(folder.FullPath, "b");
+            if (Directory.Exists(next))
+            {
+                Directory.Delete(next, recursive: true);
+            }
+        }
+
+        subjects.Should().Equal("a", "c");
+        failed.Should().Equal(Path.Combine(folder.FullPath, "b"));
+    }
+
+    [Fact]
     public async Task Bad_file_without_a_callback_is_left_outAsync()
     {
         using var folder = new TempFolder();

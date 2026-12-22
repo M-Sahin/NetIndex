@@ -41,6 +41,10 @@ internal sealed class MailDraft
     private readonly List<MailSkippedPart> _skipped = [];
     private readonly string _id = Guid.NewGuid().ToString("N");
     private int _parts;
+    private MailFlags _protectedPart;
+    private bool _afterPgpVersion;
+    private string? _name;
+    private string? _contentType;
 
     public MailDraft(MailReadContext context)
         : this(context, null, null, 1, 0)
@@ -76,6 +80,28 @@ internal sealed class MailDraft
     /// <summary>Whether anything besides the body was found.</summary>
     public bool HasParts => _parts > 0;
 
+    /// <summary>Lists a part that is signed or encrypted as a whole. Nothing opens it.</summary>
+    /// <param name="part">The part.</param>
+    /// <param name="kind">What it is.</param>
+    /// <param name="isMessage">
+    /// Whether it stands for the message itself. Otherwise it is somebody's attachment, and says something about this
+    /// message only if that has no text of its own.
+    /// </param>
+    public void AddProtected(SourcePart part, CmsKind kind, bool isMessage)
+    {
+        var flag = kind switch { CmsKind.Signed => MailFlags.OpaqueSigned, CmsKind.Enveloped => MailFlags.Encrypted, _ => MailFlags.None };
+        if (isMessage)
+        {
+            Flags |= flag;
+        }
+        else if (_protectedPart == MailFlags.None)
+        {
+            _protectedPart = flag;
+        }
+
+        Add(part with { Skip = kind == CmsKind.Enveloped ? MailSkipReason.Encrypted : MailSkipReason.Unsupported });
+    }
+
     /// <summary>Gives the part its place and decides what becomes of it. Never fails because of the part.</summary>
     public void Add(SourcePart part)
     {
@@ -86,6 +112,22 @@ internal sealed class MailDraft
         var fullName = FieldText.FullFileName(part.RawName);
         var name = FieldText.FileName(part.RawName);
         var type = FieldText.Clean(part.ContentType)?.ToLowerInvariant();
+
+        // PGP/MIME that lost its multipart/encrypted on the way: a part with the version, then one with the message.
+        var isPgpVersion = type == "application/pgp-encrypted";
+        if (isPgpVersion || (_afterPgpVersion && part.ReadMessage is null && IsPgpMessage(type, fullName)))
+        {
+            _protectedPart = MailFlags.Encrypted;
+            part = part with { Skip = MailSkipReason.Encrypted };
+        }
+
+        _afterPgpVersion = isPgpVersion;
+        if (type == "application/x-microsoft-rpmsg-message" || name == "message.rpmsg")
+        {
+            // Microsoft's rights-protected mail.
+            _protectedPart = MailFlags.Encrypted;
+            part = part with { Skip = MailSkipReason.Encrypted };
+        }
 
         void Skip(MailSkipReason reason, string? detail = null) => _skipped.Add(new MailSkippedPart(place, name, type, reason, detail));
 
@@ -115,7 +157,7 @@ internal sealed class MailDraft
             {
                 if (isMessage)
                 {
-                    AddMessage(part, place);
+                    AddMessage(part, place, part.RawName is null ? null : name, type);
                     return;
                 }
 
@@ -142,6 +184,11 @@ internal sealed class MailDraft
 
     public MailDocument Build()
     {
+        if (Body.IsEmpty)
+        {
+            Flags |= _protectedPart;
+        }
+
         if (Body.Truncated)
         {
             Flags |= MailFlags.Truncated;
@@ -152,12 +199,19 @@ internal sealed class MailDraft
         var subject = _context.Options.IncludeSubjectInContent ? fields.Subject : null;
         var content = subject is null ? body : body.Length == 0 ? subject : $"{subject}\n\n{body}";
         return new MailDocument(
-            _id, content, fields, Metadata(fields), _context.SourceUri, _place, _parent?._id, _attachments, _messages, _skipped, InlineImages);
+            _id, content, fields, Metadata(fields), _context.SourceUri, _place, _parent?._id, _attachments, _messages, _skipped, InlineImages)
+        {
+            Name = _parent is null ? _context.FileName : _name,
+            ContentType = _contentType,
+        };
     }
 
-    private void AddMessage(SourcePart part, string place)
+    private static bool IsPgpMessage(string? type, string fullName)
+        => type is null or "application/octet-stream" || Path.GetExtension(fullName).ToLowerInvariant() is ".asc" or ".pgp" or ".gpg";
+
+    private void AddMessage(SourcePart part, string place, string? name, string? contentType)
     {
-        var draft = new MailDraft(_context, this, place, _level + 1, MimeDepth);
+        var draft = new MailDraft(_context, this, place, _level + 1, MimeDepth) { _name = name, _contentType = contentType };
         if (part.ReadMessage is not null)
         {
             part.ReadMessage(draft);
@@ -198,11 +252,8 @@ internal sealed class MailDraft
         Set(MailMetadataKeys.MessageId, fields.MessageId);
         Set(MailMetadataKeys.InReplyTo, fields.InReplyTo);
         Set(MailMetadataKeys.Flags, FlagNames(fields.Flags));
-        if (_parent is null)
-        {
-            Set("file_name", _context.FileName);
-        }
-        else
+        Set("file_name", _parent is null ? _context.FileName : _name);
+        if (_parent is not null)
         {
             Set(MailMetadataKeys.ParentDocumentId, _parent._id);
             Set(MailMetadataKeys.ParentMessageId, _parent.Fields.MessageId);

@@ -5,7 +5,8 @@ namespace NetIndex.Ingestion.Mail.Internal;
 /// <summary>Reads internet mail (RFC 5322 and MIME) with MimeKit.</summary>
 internal static class EmlReader
 {
-    private const int MaxParticipants = 10_000;
+    /// <summary>How many people one field may name; the rest are left out.</summary>
+    public const int MaxParticipants = 10_000;
 
     private static readonly HashSet<string> MailHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -18,8 +19,8 @@ internal static class EmlReader
     {
         var start = FirstHeader(file);
         var parser = Parser(file, start, draft);
-        var message = parser.ParseMessage(draft.Context.CancellationToken);
-        if (!message.Headers.Any(header => MailHeaders.Contains(header.Field)))
+        var message = parser.Parse(p => p.ParseMessage(draft.Context.CancellationToken));
+        if (!IsMail(message))
         {
             throw NotAMail();
         }
@@ -36,7 +37,7 @@ internal static class EmlReader
     public static void ReadEntity(byte[] entity, MailDraft draft)
     {
         var parser = Parser(entity, 0, draft);
-        var root = parser.ParseEntity(draft.Context.CancellationToken);
+        var root = parser.Parse(p => p.ParseEntity(draft.Context.CancellationToken));
         if (parser.Incomplete)
         {
             draft.Flags |= MailFlags.Incomplete;
@@ -46,11 +47,19 @@ internal static class EmlReader
     }
 
     /// <summary>Reads the headers that Outlook keeps of a received message.</summary>
-    public static MailMetadata ReadTransportHeaders(byte[] headers, CancellationToken cancellationToken)
+    public static MailMetadata ReadTransportHeaders(byte[] headers, MailReadContext context)
     {
         using var stream = new MemoryStream(headers, writable: false);
-        return ReadFields(new MimeMessage(HeaderList.Load(stream, cancellationToken)));
+        var list = HeaderList.Load(new ParserOptions { MaxHeaderLength = headers.Length + 1 }, stream, context.CancellationToken);
+        foreach (var header in list)
+        {
+            context.CountHeader(header);
+        }
+
+        return ReadFields(new MimeMessage(list));
     }
+
+    private static bool IsMail(MimeMessage message) => message.Headers.Any(header => MailHeaders.Contains(header.Field));
 
     private static BoundedMimeParser Parser(byte[] file, int start, MailDraft draft)
         => new(new MemoryStream(file, start, file.Length - start, writable: false), draft);
@@ -70,7 +79,7 @@ internal static class EmlReader
     /// <param name="endMissing">Whether the file ends inside this message.</param>
     public static void ReadAttached(MimeMessage? message, MailDraft draft, bool endMissing)
     {
-        if (message is null)
+        if (message is null || !IsMail(message))
         {
             throw NotAMail();
         }
@@ -85,11 +94,12 @@ internal static class EmlReader
 
     private static MailMetadata ReadFields(MimeMessage message)
     {
+        // A sender like "root (Cron Daemon)" is no address by the standard; it is kept as a name.
         var date = message.Headers.Contains(HeaderId.Date) ? message.Date : default;
         return new MailMetadata
         {
-            Subject = FieldText.Clean(message.Subject),
-            Sender = Participants(message.From).FirstOrDefault() ?? Participant(message.Sender),
+            Subject = FieldText.Field(message.Subject),
+            Sender = Participants(message.From).FirstOrDefault() ?? Participant(message.Sender) ?? ParticipantOf(message.Headers[HeaderId.From], null),
             To = Participants(message.To),
             Cc = Participants(message.Cc),
             SentAt = date == default ? null : date,
@@ -107,8 +117,13 @@ internal static class EmlReader
     /// <summary>A participant from the two values; <see langword="null"/> when both say nothing.</summary>
     public static MailParticipant? ParticipantOf(string? name, string? address)
     {
-        address = FieldText.Clean(address);
-        name = FieldText.Clean(FieldText.Clean(name)?.Trim('\'', '"', ' '));
+        address = FieldText.Field(address);
+        name = FieldText.Field(name);
+        while (name is ['"', .., '"'] or ['\'', .., '\''])
+        {
+            name = FieldText.Clean(name[1..^1]);
+        }
+
         if (string.Equals(name, address, StringComparison.OrdinalIgnoreCase))
         {
             name = null;
@@ -130,7 +145,7 @@ internal static class EmlReader
         }
 
         // The separator line of a mailbox file, which some exports leave on top.
-        while (file.AsSpan(at).StartsWith("From "u8) || file.AsSpan(at).StartsWith(">From "u8))
+        while (IsSeparator(file.AsSpan(at)))
         {
             var end = file.AsSpan(at).IndexOf((byte)'\n');
             if (end < 0)
@@ -150,6 +165,10 @@ internal static class EmlReader
 
         return at;
     }
+
+    // "From someone@example.org Tue ...", but not "From : someone", which is a header with a space too many.
+    private static bool IsSeparator(ReadOnlySpan<byte> line)
+        => line.StartsWith(">From "u8) || (line.StartsWith("From "u8) && !line["From "u8.Length..].TrimStart(" \t"u8).StartsWith(":"u8));
 
     private static Core.Abstractions.NetIndexDocumentLoadException NotAMail()
         => MailFailure.Malformed("The file is not a mail message: it does not start with mail headers.");

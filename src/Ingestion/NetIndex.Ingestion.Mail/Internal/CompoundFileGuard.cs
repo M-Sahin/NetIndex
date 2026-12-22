@@ -1,20 +1,17 @@
 using System.Buffers.Binary;
 using System.Collections;
+using System.Text;
 
 namespace NetIndex.Ingestion.Mail.Internal;
 
 /// <summary>
 /// Checks the tables of a compound file before a library walks them. A crafted table can send a reader round in circles
 /// or down a list with a million steps; here every sector and every entry is visited once, or the file is refused.
+/// The names in each folder are then put into a balanced tree. Some writers leave them as one long list, in which every
+/// lookup would walk past all the others.
 /// </summary>
 internal sealed class CompoundFileGuard
 {
-    /// <summary>
-    /// How deep the tree of names in one folder may be. A real one is balanced, some 20 levels for a million names. Each
-    /// lookup costs that many steps.
-    /// </summary>
-    private const int MaxTreeDepth = 1_000;
-
     private const int HeaderSize = 512;
     private const int EntrySize = 128;
     private const int MiniSectorSize = 64;
@@ -59,7 +56,7 @@ internal sealed class CompoundFileGuard
     /// <summary>
     /// Returns the file as a stream that is safe to open.
     /// </summary>
-    /// <param name="file">The file's bytes.</param>
+    /// <param name="file">The file's bytes. The order of names in its directory is changed.</param>
     /// <param name="cut">Whether the file ends before all that its tables list. Reading such a stream fails.</param>
     /// <exception cref="Core.Abstractions.NetIndexDocumentLoadException">The tables are missing, or lead nowhere.</exception>
     public static MemoryStream Open(byte[] file, out bool cut)
@@ -103,7 +100,7 @@ internal sealed class CompoundFileGuard
         _miniNext = ReadTable(Chain(Read32(60), long.MaxValue, mayBeCut: true));
         _miniContainerSize = SizeOf(root);
         _miniContainer = Chain(Read32(root + 116), _miniContainerSize, mayBeCut: true);
-        CheckEntries(directory, Read32(root + 76));
+        CheckEntries(directory);
     }
 
     private void ReadAllocationTable()
@@ -189,49 +186,79 @@ internal sealed class CompoundFileGuard
         return chain;
     }
 
-    private void CheckEntries(List<uint> directory, uint first)
+    private void CheckEntries(List<uint> directory)
     {
         var count = directory.Count * (_sectorSize / EntrySize);
         var seen = new BitArray(count);
         seen[0] = true;
         var miniUsed = new BitArray(_miniNext.Length);
-        var pending = new Stack<(uint Entry, int Depth)>();
+        var pending = new Stack<uint>();
+        var folders = new Queue<int>([0]);
+        var children = new List<(string Name, uint Entry)>();
 
-        void Visit(uint entry, int depth)
+        void Visit(uint entry)
         {
             if (entry == NoEntry)
             {
                 return;
             }
 
-            if (entry >= count || seen[(int)entry] || depth > MaxTreeDepth)
+            if (entry >= count || seen[(int)entry])
             {
                 throw Malformed("its directory is not a tree");
             }
 
             seen[(int)entry] = true;
-            pending.Push((entry, depth));
+            pending.Push(entry);
         }
 
-        Visit(first, 1);
-        while (pending.TryPop(out var next))
+        while (folders.TryDequeue(out var folder))
         {
-            var at = Entry(directory, (int)next.Entry);
-            Visit(Read32(at + 68), next.Depth + 1);
-            Visit(Read32(at + 72), next.Depth + 1);
-            switch (_file[at + 66])
+            children.Clear();
+            var first = Entry(directory, folder) + 76;
+            Visit(Read32(first));
+            while (pending.TryPop(out var entry))
             {
-                case 1:
-                    Visit(Read32(at + 76), 1);
-                    break;
-                case 2:
-                    CheckStream(Read32(at + 116), SizeOf(at), miniUsed);
-                    break;
-                default:
-                    throw Malformed("its directory lists something unknown");
+                var at = Entry(directory, (int)entry);
+                Visit(Read32(at + 68));
+                Visit(Read32(at + 72));
+                children.Add((NameOf(at), entry));
+                switch (_file[at + 66])
+                {
+                    case 1:
+                        folders.Enqueue((int)entry);
+                        break;
+                    case 2:
+                        CheckStream(Read32(at + 116), SizeOf(at), miniUsed);
+                        break;
+                    default:
+                        throw Malformed("its directory lists something unknown");
+                }
             }
+
+            children.Sort(static (a, b) => a.Name.Length != b.Name.Length ? a.Name.Length.CompareTo(b.Name.Length) : string.CompareOrdinal(a.Name, b.Name));
+            Write32(first, Balance(directory, children, 0, children.Count));
         }
     }
+
+    /// <summary>Links the names between two positions into a tree as low as it can be, and returns its top.</summary>
+    private uint Balance(List<uint> directory, List<(string Name, uint Entry)> names, int from, int to)
+    {
+        if (from >= to)
+        {
+            return NoEntry;
+        }
+
+        var middle = from + ((to - from) / 2);
+        var at = Entry(directory, (int)names[middle].Entry);
+        Write32(at + 68, Balance(directory, names, from, middle));
+        Write32(at + 72, Balance(directory, names, middle + 1, to));
+        return names[middle].Entry;
+    }
+
+    // The format sorts names by length, then in upper case.
+    private string NameOf(int entry)
+        => Encoding.Unicode.GetString(_file, entry, Math.Clamp(Read16(entry + 64) - 2, 0, 62) & ~1).ToUpperInvariant();
 
     private void CheckStream(uint start, long size, BitArray miniUsed)
     {
@@ -296,6 +323,8 @@ internal sealed class CompoundFileGuard
 
     private uint Read32(int at)
         => at + 4 <= _file.Length ? BinaryPrimitives.ReadUInt32LittleEndian(_file.AsSpan(at)) : throw Malformed("it ends inside one of its tables");
+
+    private void Write32(int at, uint value) => BinaryPrimitives.WriteUInt32LittleEndian(_file.AsSpan(at), value);
 
     private static Core.Abstractions.NetIndexDocumentLoadException Malformed(string why)
         => MailFailure.Malformed($"The file is not a readable Outlook message: {why}.");

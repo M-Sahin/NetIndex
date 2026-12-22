@@ -61,6 +61,12 @@ internal sealed class Msg
         return this;
     }
 
+    public Msg Date(ushort id, long fileTime)
+    {
+        _properties.Add((((uint)id << 16) | 0x0040, (ulong)fileTime));
+        return this;
+    }
+
     public Msg Body(string text) => Text(0x1000, text);
 
     public Msg Html(string html, int codePage = 65001) => Number(0x3FDE, codePage).Bytes(0x1013, Encoding.UTF8.GetBytes(html));

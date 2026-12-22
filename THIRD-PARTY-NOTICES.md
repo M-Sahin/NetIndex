@@ -26,7 +26,6 @@ Versions as restored; each licence as stated in the package itself, unless the r
 | [System.Memory](https://github.com/dotnet/maintenance-packages) | 4.6.3 | MIT | Microsoft | Part of .NET; adds no file on net9.0 (2) |
 | [System.Numerics.Vectors](https://github.com/dotnet/maintenance-packages) | 4.6.1 | MIT | Microsoft | Part of .NET; adds no file on net9.0 (2) |
 | [System.Runtime.CompilerServices.Unsafe](https://github.com/dotnet/maintenance-packages) | 6.1.2 | MIT | Microsoft | Part of .NET; adds no file on net9.0 (2) |
-
 | [Microsoft.Extensions.DependencyInjection.Abstractions](https://github.com/dotnet/dotnet) | 10.0.3 | MIT | Microsoft | In every NetIndex package (3) |
 | [Microsoft.Extensions.Options](https://github.com/dotnet/dotnet) | 10.0.3 | MIT | Microsoft | In most NetIndex packages (3) |
 | [Microsoft.Extensions.Primitives](https://github.com/dotnet/dotnet) | 10.0.3 | MIT | Microsoft | By Microsoft.Extensions.Options (3) |

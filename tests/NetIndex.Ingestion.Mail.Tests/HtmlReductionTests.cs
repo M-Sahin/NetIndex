@@ -10,6 +10,9 @@ public class HtmlReductionTests
     [InlineData("a<!-- comment --><!--[if mso]>office<![endif]-->b", "ab")]
     [InlineData("a<img src=\"http://127.0.0.1/x.png\" alt=\"pixel\">b", "ab")]
     [InlineData("a<template>t</template><iframe>f</iframe>b", "ab")]
+    [InlineData("a</br>b</p>c", "a\nb\n\nc")]
+    [InlineData("<a href='ftp://h/x'>f</a> <a href='tel:+49123'>call</a> <a href='/rel'>r</a> <a href='//h/x'>s</a>", "f (ftp://h/x) call (tel:+49123) r (/rel) s (//h/x)")]
+    [InlineData("<a href='javascript:x()'>j</a> <a href='#top'>t</a> <a href=''>e</a> <a href='data:text/html,x'>d</a>", "j t e d")]
     [InlineData("shown<img alt=\"never closed", "shown")]
     public async Task Parts_that_are_not_text_are_droppedAsync(string html, string expected) => (await ReduceAsync(html)).Should().Be(expected);
 

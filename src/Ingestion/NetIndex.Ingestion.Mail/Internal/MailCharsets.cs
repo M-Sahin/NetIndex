@@ -19,14 +19,15 @@ internal static class MailCharsets
     /// <exception cref="Core.Abstractions.NetIndexDocumentLoadException">The name means a character set .NET does not know.</exception>
     public static Encoding? Find(string? name)
     {
-        var charset = name?.Trim().Trim('"', '\'').ToLowerInvariant();
+        // Some programs put the rest of the header into the name: "utf-8; format=flowed".
+        var charset = name?.Trim('"', '\'', ' ', '\t').Split(';')[0].Trim('"', '\'', ' ', '\t').ToLowerInvariant();
         return charset switch
         {
-            null or "" or "us-ascii" or "ascii" or "ansi_x3.4-1968" or "unknown-8bit" or "x-unknown" or "unknown" or "8bit" or "binary" or "default" => null,
-            "utf8" => Encoding.UTF8,
-            // What is labelled Latin-1 is Windows-1252 in practice; it only adds characters where Latin-1 has controls.
-            "iso-8859-1" or "latin1" or "iso8859-1" => Windows1252,
-            _ => Resolve(charset) ?? throw MailFailure.UnsupportedCharset($"The message body is in the character set '{Shorten(charset)}', which is not supported."),
+            null or "" or "us-ascii" or "ascii" or "ansi_x3.4-1968" or "unknown-8bit" or "x-unknown" or "unknown" or "8bit" or "binary" or "default" or "ansi" => null,
+            "utf8" or "utf8mb4" => Encoding.UTF8,
+            "latin-1" or "iso8859-1" => Windows1252,
+            "x-mac-roman" => Encoding.GetEncoding(10000),
+            _ => AsWritten(Resolve(charset) ?? Resolve(charset.Replace('_', '-'))) ?? throw MailFailure.UnsupportedCharset($"The message body is in the character set '{Shorten(charset)}', which is not supported."),
         };
     }
 
@@ -48,9 +49,13 @@ internal static class MailCharsets
         => codePage switch
         {
             0 or 20127 => null,
-            28591 => Windows1252,
-            _ => Resolve(codePage) ?? throw MailFailure.UnsupportedCharset($"The message body is in code page {codePage}, which is not supported."),
+            _ => AsWritten(Resolve(codePage)) ?? throw MailFailure.UnsupportedCharset($"The message body is in code page {codePage}, which is not supported."),
         };
+
+    // What is labelled Latin-1 or Latin-5 is the Windows code page in practice, which only adds characters where the
+    // standard has controls.
+    private static Encoding? AsWritten(Encoding? encoding)
+        => encoding?.CodePage switch { 28591 => Windows1252, 28599 => Encoding.GetEncoding(1254), _ => encoding };
 
     private static Encoding RegisterCodePages()
     {

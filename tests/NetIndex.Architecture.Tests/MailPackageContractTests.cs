@@ -32,8 +32,9 @@ public class MailPackageContractTests
     [Fact]
     public void ResolvedPackages_AreTheOnesInTheNotices()
     {
-        var notices = File.ReadAllText(Path.Combine(FindRepoRoot(), "THIRD-PARTY-NOTICES.md"));
-        var listed = Regex.Matches(notices, @"^\| \[([^\]]+)\]\([^)]+\) \| ([^ |]+) \| ([^|]+) \|", RegexOptions.Multiline)
+        var notices = File.ReadAllLines(Path.Combine(FindRepoRoot(), "THIRD-PARTY-NOTICES.md"));
+        var table = string.Join('\n', notices.SkipWhile(line => !line.StartsWith('|')).TakeWhile(line => line.StartsWith('|')));
+        var listed = Regex.Matches(table, @"^\| \[([^\]]+)\]\([^)]+\) \| ([^ |]+) \| ([^|]+) \|", RegexOptions.Multiline)
             .Select(m => $"{m.Groups[1].Value} {m.Groups[2].Value}").Order(StringComparer.Ordinal).ToArray();
 
         // A new or updated package fails here. It needs approval, and a row with its licence, before it can ship.

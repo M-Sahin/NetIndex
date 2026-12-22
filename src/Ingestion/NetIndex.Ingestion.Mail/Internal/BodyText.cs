@@ -74,6 +74,47 @@ internal sealed class BodyText(int limit)
         return true;
     }
 
+    /// <summary>
+    /// Takes out every block from a line that starts with one marker to the line with the other, or to the end.
+    /// </summary>
+    /// <returns>Whether there was one.</returns>
+    public bool Remove(string firstLine, string lastLine)
+    {
+        var text = _text.ToString();
+        var kept = new StringBuilder();
+        var from = 0;
+        for (var at = 0; (at = text.IndexOf(firstLine, at, StringComparison.Ordinal)) >= 0;)
+        {
+            if (at > 0 && text[at - 1] != '\n')
+            {
+                at += firstLine.Length;
+                continue;
+            }
+
+            Keep(text.AsSpan(from, at - from));
+            var end = text.IndexOf(lastLine, at, StringComparison.Ordinal);
+            from = at = end < 0 ? text.Length : end + lastLine.Length;
+        }
+
+        if (from == 0)
+        {
+            return false;
+        }
+
+        Keep(text.AsSpan(from));
+        _text.Clear().Append(kept);
+        return true;
+
+        void Keep(ReadOnlySpan<char> part)
+        {
+            part = part.Trim();
+            if (part.Length > 0)
+            {
+                kept.Append(kept.Length > 0 ? "\n\n" : string.Empty).Append(part);
+            }
+        }
+    }
+
     public override string ToString() => _text.ToString();
 
     private void Append(char c)

@@ -6,9 +6,13 @@ namespace NetIndex.Ingestion.Mail.Internal;
 internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
 {
     private const string PgpMessage = "-----BEGIN PGP MESSAGE-----";
+    private const string PgpMessageEnd = "-----END PGP MESSAGE-----";
     private const string PgpSigned = "-----BEGIN PGP SIGNED MESSAGE-----";
 
     private readonly CancellationToken _cancellationToken = draft.Context.CancellationToken;
+
+    // Every container asks again about all that is inside it. Without a memory the same text would be decoded each time.
+    private readonly Dictionary<(MimeEntity Part, string Subtype, bool Named), bool> _hasText = [];
 
     private MimeEntity? _last;
 
@@ -32,6 +36,10 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
             draft.Body.Clear();
             draft.Flags |= MailFlags.Encrypted;
         }
+        else if (draft.Body.Remove(PgpMessage, PgpMessageEnd))
+        {
+            draft.Flags |= MailFlags.Encrypted;
+        }
         else if (draft.Body.StartsWith(PgpSigned))
         {
             draft.Flags |= MailFlags.Signed;
@@ -50,7 +58,9 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
         switch (entity)
         {
             case Multipart multipart:
+                draft.MimeDepth++;
                 ReadMultipart(multipart, place);
+                draft.MimeDepth--;
                 break;
             case MessagePart message when entity.ContentType.IsMimeType("message", "*"):
                 Attach(entity, new SourcePart { ReadMessage = inner => EmlReader.ReadAttached(message.Message, inner, endMissing && ReferenceEquals(message, _last)) });
@@ -67,7 +77,16 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
     private void ReadMultipart(Multipart multipart, Place place)
     {
         var type = multipart.ContentType;
-        var inside = place with { IsRoot = false, IsRelated = false };
+        var inside = place with { IsRoot = false, IsRelated = false, Named = false };
+        if (multipart.Count == 0 && place.Text && !type.IsMimeType("multipart", "encrypted"))
+        {
+            // The boundary is missing or wrong: the parser takes everything for what comes before the first part.
+            draft.Flags |= MailFlags.Incomplete;
+            using var text = new StringReader(multipart.Preamble ?? string.Empty);
+            BodyReader.Read(text, html: false, draft);
+            return;
+        }
+
         if (type.IsMimeType("multipart", "encrypted"))
         {
             // The first part names the method, the second is the message.
@@ -93,7 +112,7 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
             var chosen = place.Text ? Choose(multipart) : -1;
             for (var i = 0; i < multipart.Count; i++)
             {
-                Read(multipart[i], inside with { Text = i == chosen });
+                Read(multipart[i], inside with { Text = i == chosen, Named = true });
             }
         }
         else if (type.IsMimeType("multipart", "related"))
@@ -101,14 +120,18 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
             var root = RootOf(multipart);
             for (var i = 0; i < multipart.Count; i++)
             {
-                Read(multipart[i], i == root ? inside : inside with { Text = false, IsRelated = true });
+                Read(multipart[i], i == root ? inside with { Named = true } : inside with { Text = false, IsRelated = true });
             }
         }
         else
         {
+            // Reports and scanners give the body a file name. It is the body all the same when there is no other.
+            var named = place.Text && !multipart.Any(part => HasText(part, "plain", false) || HasText(part, "html", false))
+                ? multipart.FirstOrDefault(part => part is MimePart leaf && IsBodyText(leaf, true) && PartFormat.Find(null, FieldText.FullFileName(leaf.FileName)) is null)
+                : null;
             foreach (var part in multipart)
             {
-                Read(part, inside);
+                Read(part, inside with { Named = part == named });
             }
         }
     }
@@ -117,7 +140,7 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
     {
         var type = part.ContentType;
         var attached = part.ContentDisposition?.IsAttachment == true;
-        if (IsBodyText(part, place.IsRoot))
+        if (IsBodyText(part, place.IsRoot || place.Named))
         {
             if (place.Text)
             {
@@ -146,7 +169,7 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
     private void ReadText(MimePart part)
     {
         var declared = MailCharsets.Find(part.ContentType.Charset);
-        var html = part.ContentType.IsMimeType("text", "html");
+        var html = IsText(part, "html");
         using var text = TextDecoding.Open(() => Open(part), declared, html, _cancellationToken);
         BodyReader.Read(text, html, draft);
     }
@@ -162,13 +185,7 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
             _ => CmsKind.Unknown,
         };
 
-        // Further down it is somebody's attachment and says nothing about this message, unless there is nothing else.
-        if (isRoot || (draft.Body.IsEmpty && kind != CmsKind.Unknown))
-        {
-            draft.Flags |= kind switch { CmsKind.Signed => MailFlags.OpaqueSigned, CmsKind.Enveloped => MailFlags.Encrypted, _ => MailFlags.None };
-        }
-
-        Skip(part, kind == CmsKind.Enveloped ? MailSkipReason.Encrypted : MailSkipReason.Unsupported);
+        draft.AddProtected(PartOf(part), kind, isMessage: isRoot);
     }
 
     /// <summary>
@@ -180,12 +197,12 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
         var html = -1;
         for (var i = 0; i < alternatives.Count; i++)
         {
-            if (HasText(alternatives[i], "plain"))
+            if (HasText(alternatives[i], "plain", true))
             {
                 return i;
             }
 
-            if (HasText(alternatives[i], "html"))
+            if (HasText(alternatives[i], "html", true))
             {
                 html = i;
             }
@@ -194,39 +211,72 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
         return html;
     }
 
-    private bool HasText(MimeEntity entity, string subtype) => entity switch
+    private bool HasText(MimeEntity entity, string subtype, bool named)
+    {
+        var key = (entity, subtype, named);
+        if (!_hasText.TryGetValue(key, out var found))
+        {
+            found = FindText(entity, subtype, named);
+            _hasText[key] = found;
+        }
+
+        return found;
+    }
+
+    private bool FindText(MimeEntity entity, string subtype, bool named) => entity switch
     {
         // An alternative inside an alternative makes its own choice; it counts for the richer kind it holds.
         Multipart inner when inner.ContentType.IsMimeType("multipart", "alternative") || inner.ContentType.IsMimeType("multipart", "related")
-            => subtype == "html" && inner.Any(part => HasText(part, "html") || HasText(part, "plain")),
-        Multipart inner => inner.Any(part => HasText(part, subtype)) && (subtype == "html" || !inner.Any(part => HasText(part, "html"))),
-        MimePart part => part.ContentType.IsMimeType("text", subtype) && IsBodyText(part, false) && !IsBlank(part),
+            => subtype == "html" && inner.Any(part => HasText(part, "html", true) || HasText(part, "plain", true)),
+        Multipart inner => inner.Any(part => HasText(part, subtype, false)) && (subtype == "html" || !inner.Any(part => HasText(part, "html", false))),
+        MimePart part => IsText(part, subtype) && IsBodyText(part, named) && !IsBlank(part),
         _ => false,
     };
 
     private bool IsBlank(MimePart part)
     {
-        using var stream = Open(part);
-        var buffer = new byte[4096];
-        int read;
-        while ((read = stream.Read(buffer)) > 0)
+        try
         {
-            _cancellationToken.ThrowIfCancellationRequested();
-
-            // White space in any encoding, non-breaking spaces included.
-            if (buffer.AsSpan(0, read).ContainsAnyExcept(" \t\r\n\0\u00A0"u8))
+            using var text = TextDecoding.Open(() => Open(part), MailCharsets.Find(part.ContentType.Charset), html: false, _cancellationToken);
+            var buffer = new char[4096];
+            int read;
+            while ((read = text.Read(buffer, 0, buffer.Length)) > 0)
             {
-                return false;
+                _cancellationToken.ThrowIfCancellationRequested();
+                if (!BodyReader.IsBlank(buffer.AsSpan(0, read)))
+                {
+                    return false;
+                }
             }
-        }
 
-        return true;
+            return true;
+        }
+        catch (Core.Abstractions.NetIndexDocumentLoadException)
+        {
+            // An unknown character set. Reading it says so.
+            return false;
+        }
     }
 
-    private static bool IsBodyText(MimePart part, bool isRoot)
-        => (part.ContentType.IsMimeType("text", "plain") || part.ContentType.IsMimeType("text", "html"))
+    /// <param name="part">The part.</param>
+    /// <param name="named">Whether it can be the body although it has a file name.</param>
+    private static bool IsBodyText(MimePart part, bool named)
+        => (IsText(part, "plain") || IsText(part, "html"))
             && part.ContentDisposition?.IsAttachment != true
-            && (isRoot || string.IsNullOrEmpty(part.FileName));
+            && (named || string.IsNullOrEmpty(part.FileName));
+
+    private static bool IsText(MimePart part, string subtype)
+    {
+        if (part.ContentType.IsMimeType("text", subtype))
+        {
+            return true;
+        }
+
+        // "Content-Type: text" or nothing at all, which RFC 2045 has us read as plain text. The parser says unknown bytes.
+        return part.ContentType.IsMimeType("application", "octet-stream")
+            && part.Headers[HeaderId.ContentType]?.Split(';')[0].Trim().ToLowerInvariant() is { } type
+            && (type == subtype || (subtype == "plain" && type is "" or "text"));
+    }
 
     private static bool IsCms(MimePart part, bool isRoot)
         => part.ContentType.IsMimeType("application", "pkcs7-mime") || part.ContentType.IsMimeType("application", "x-pkcs7-mime")
@@ -248,13 +298,16 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
 
     private void Skip(MimeEntity entity, MailSkipReason reason) => Attach(entity, new SourcePart { Skip = reason });
 
-    private void Attach(MimeEntity entity, SourcePart part) => draft.Add(part with
+    private void Attach(MimeEntity entity, SourcePart part)
+        => draft.Add(PartOf(entity) with { Skip = part.Skip, ReadMessage = part.ReadMessage });
+
+    private SourcePart PartOf(MimeEntity entity) => new()
     {
         RawName = NameOf(entity),
         ContentType = entity.ContentType.MimeType,
         Measure = limit => entity is MimePart leaf ? Count(leaf, limit) : 0,
         Read = () => entity is MimePart leaf ? Decode(leaf) : [],
-    });
+    };
 
     private static string? NameOf(MimeEntity entity)
         => entity is MimePart part ? part.FileName : entity.ContentDisposition?.FileName ?? entity.ContentType.Name;
@@ -296,5 +349,5 @@ internal sealed class EmlBodyReader(MailDraft draft, bool endMissing)
     private static Stream Open(MimePart part) => part.Content?.Open() ?? Stream.Null;
 
     /// <summary>Where a part stands: whether its text belongs to the body, and what it is a part of.</summary>
-    private readonly record struct Place(bool Text, bool IsRoot = false, bool IsRelated = false);
+    private readonly record struct Place(bool Text, bool IsRoot = false, bool IsRelated = false, bool Named = false);
 }

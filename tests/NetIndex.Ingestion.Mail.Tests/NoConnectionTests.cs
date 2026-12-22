@@ -56,6 +56,25 @@ public class NoConnectionTests
     }
 
     [Fact]
+    public async Task Hostile_files_are_loaded_without_a_connectionAsync()
+    {
+        using var listener = new LoopbackListener();
+        await Load.WithinAsync(async () =>
+        {
+            foreach (var file in HostileSet.Files(listener.BaseUrl))
+            {
+                await Load.TolerateAsync(Load.EmlLoader(), file);
+                await Load.TolerateAsync(Load.MsgLoader(), file);
+            }
+
+            return true;
+        });
+
+        await Task.Delay(Settle);
+        listener.Connections.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task MsgReader_itself_is_opened_with_the_certificate_check_offAsync()
     {
         // The loaders never hand MsgReader signed content. This is the second line: even if they did, nested or not.
