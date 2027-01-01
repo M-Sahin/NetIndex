@@ -13,20 +13,32 @@ internal static class PartChecker
     /// <summary>What the SDK's copy of one attribute costs, next to reading one character.</summary>
     private const int CopiedAttributeCost = 10;
 
+    /// <summary>What an element costs on top of its characters, which can be as few as four.</summary>
+    private const int ElementCost = 3;
+
     /// <summary>Checks a part whose content is read.</summary>
     public static PartCheck CheckPart(Stream part, WordReadBudget budget)
     {
         long used = 0;
-        return Check(part, budget, block => budget.TakePart(CountCharacters(block), ref used), cost => budget.TakePart(cost, ref used));
+        return Check(
+            part,
+            budget,
+            (block, hidden) => budget.TakePart(block.Length - hidden, ref used),
+            cost => budget.TakePart(cost, ref used));
     }
 
     /// <summary>Checks a list that describes the package.</summary>
     public static void CheckList(Stream list, WordReadBudget budget) =>
-        Check(list, budget, block => budget.TakeList(block.Length), _ => { });
+        Check(list, budget, (block, _) => budget.TakeList(block.Length), _ => { });
 
     private static PartCheck Check(Stream part, WordReadBudget budget, TakeBlock take, Action<long> charge)
     {
         long sinceNode = 0;
+        var firstBytes = new List<byte>(2);
+
+        // In UTF-8 the bytes after the first of a character don't count. If it turns out to be another encoding, they do.
+        bool? isUtf8 = null;
+        long notCounted = 0;
         using var counted = new CountingStream(part, block =>
         {
             // The newest block may start with the end of this piece, so it counts only once another one follows.
@@ -36,7 +48,14 @@ internal static class PartChecker
             }
 
             sinceNode += block.Length;
-            take(block);
+            if (firstBytes.Count < 2)
+            {
+                firstBytes.AddRange(block[..Math.Min(block.Length, 2 - firstBytes.Count)]);
+            }
+
+            var hidden = isUtf8 == false ? 0 : CountFollowingBytes(block);
+            notCounted += hidden;
+            take(block, hidden);
         });
         var names = new BoundedNameTable();
         string? rootNamespace = null;
@@ -53,6 +72,12 @@ internal static class PartChecker
                 {
                     // The SDK, too, looks one step past the end of the root element and no further.
                     break;
+                }
+
+                if (isUtf8 is null)
+                {
+                    isUtf8 = IsUtf8(reader, firstBytes);
+                    charge(isUtf8.Value ? 0 : notCounted);
                 }
 
                 names.NextNode();
@@ -103,6 +128,7 @@ internal static class PartChecker
             throw WordReadBudget.TooManyAttributes();
         }
 
+        charge(ElementCost);
         open.RemoveRange(depth, open.Count - depth);
         if (depth >= 3 && open[depth - 1].IsChoice)
         {
@@ -114,13 +140,18 @@ internal static class PartChecker
         open.Add(new OpenElement(reader.AttributeCount, isChoice));
     }
 
-    /// <summary>Counts UTF-8 characters; for another encoding it counts no less than there are.</summary>
-    private static int CountCharacters(ReadOnlySpan<byte> block)
+    /// <summary>Tells from the first node and the first bytes whether the XML is in UTF-8, as the XML reader does.</summary>
+    private static bool IsUtf8(XmlReader reader, List<byte> firstBytes) =>
+        firstBytes is [not (0 or 0xFE or 0xFF), not 0]
+        && (reader.NodeType != XmlNodeType.XmlDeclaration
+            || (reader.GetAttribute("encoding") ?? "utf-8").Equals("utf-8", StringComparison.OrdinalIgnoreCase));
+
+    private static int CountFollowingBytes(ReadOnlySpan<byte> block)
     {
         var count = 0;
         foreach (var value in block)
         {
-            count += (value & 0xC0) == 0x80 ? 0 : 1;
+            count += (value & 0xC0) == 0x80 ? 1 : 0;
         }
 
         return count;
@@ -131,7 +162,7 @@ internal static class PartChecker
     /// <param name="RootNamespace">The namespace of its root element, if it has one.</param>
     internal readonly record struct PartCheck(XmlException? Damage, string? RootNamespace);
 
-    private delegate void TakeBlock(ReadOnlySpan<byte> block);
+    private delegate void TakeBlock(ReadOnlySpan<byte> block, int hidden);
 
     private readonly record struct OpenElement(int Attributes, bool IsChoice);
 }

@@ -15,11 +15,12 @@ namespace NetIndex.Ingestion.Pdf.Internal;
 internal sealed class FontCheck(IPdfTokenScanner scanner, PdfReadBudget budget)
 {
     private const int WidthCost = 32;
+    private const long StepsPerValue = 10;
 
     private static readonly NameToken[] FontFiles = [NameToken.FontFile, NameToken.FontFile2, NameToken.FontFile3];
 
     private readonly HashSet<IndirectReference> _checked = [];
-    private readonly Dictionary<IndirectReference, long> _costs = [];
+    private readonly Dictionary<IndirectReference, (long Bytes, long Work)> _costs = [];
     private readonly HashSet<string> _characterMaps = [];
     private long _work;
 
@@ -52,6 +53,11 @@ internal sealed class FontCheck(IPdfTokenScanner scanner, PdfReadBudget budget)
         CheckStream(dictionary, NameToken.ToUnicode, CheckCharacterMap);
         CheckStream(dictionary, NameToken.Encoding, CheckCharacterMap);
         CheckFontFile(dictionary);
+        if (dictionary.TryGet(NameToken.Widths, scanner, out ArrayToken? widths))
+        {
+            budget.TakeSteps(StepsPerValue * widths.Length);
+        }
+
         if (dictionary.TryGet(NameToken.DescendantFonts, out var descendants))
         {
             // The library takes only the first one, and also one that isn't in a list.
@@ -63,6 +69,7 @@ internal sealed class FontCheck(IPdfTokenScanner scanner, PdfReadBudget budget)
                 CheckWidths(descendant, NameToken.W, valuesInRange: 1);
                 CheckWidths(descendant, NameToken.W2, valuesInRange: 3);
                 CheckFontFile(descendant);
+                CheckStream(descendant, NameToken.CidToGidMap, CheckGlyphMap);
             }
         }
     }
@@ -103,13 +110,15 @@ internal sealed class FontCheck(IPdfTokenScanner scanner, PdfReadBudget budget)
                 // The library can't read the rest of this part either.
             }
 
+            _costs[reference.Data] = isKept ? default : (cost.Bytes, cost.Work - _work);
             _work = cost.Work;
             budget.TakeObjectMemory(cost.Bytes);
-            _costs[reference.Data] = isKept ? 0 : cost.Bytes;
             return;
         }
 
-        budget.TakeObjectMemory(nextCost);
+        _work += nextCost.Work;
+        FontCost.CheckWork(_work, budget);
+        budget.TakeObjectMemory(nextCost.Bytes);
     }
 
     private bool CheckCharacterMap(StreamToken stream, FontCost cost)
@@ -117,7 +126,8 @@ internal sealed class FontCheck(IPdfTokenScanner scanner, PdfReadBudget budget)
         var data = Unpack(stream);
 
         // The library keeps a map that has a name, and uses it for every stream with the same content.
-        var isKept = data.Span.IndexOf("/CMapName "u8) >= 0;
+        var name = data.Span.IndexOf("/CMapName "u8);
+        var isKept = name >= 0 && data.Span[name..].IndexOf("def"u8) >= 0;
         if (!isKept || _characterMaps.Add(Convert.ToHexString(SHA256.HashData(data.Span))))
         {
             CharacterMapCheck.Run(data, cost);
@@ -140,6 +150,13 @@ internal sealed class FontCheck(IPdfTokenScanner scanner, PdfReadBudget budget)
             new TrueTypeCheck(data, cost).Run();
         }
 
+        return false;
+    }
+
+    /// <summary>Counts the map from characters to glyphs, of which the library makes a list of whole numbers.</summary>
+    private bool CheckGlyphMap(StreamToken stream, FontCost cost)
+    {
+        cost.Take(2L * Unpack(stream).Length);
         return false;
     }
 
@@ -195,6 +212,7 @@ internal sealed class FontCheck(IPdfTokenScanner scanner, PdfReadBudget budget)
             i += 2 + valuesInRange;
         }
 
+        budget.TakeSteps(StepsPerValue * count * valuesInRange);
         budget.TakeObjectMemory(count * valuesInRange * WidthCost);
     }
 }
@@ -227,7 +245,13 @@ internal sealed class FontCost(PdfReadBudget budget, long work)
     public void TakeWork(long steps)
     {
         Work += steps;
-        if (Work > MaxWork)
+        CheckWork(Work, budget);
+    }
+
+    public static void CheckWork(long work, PdfReadBudget budget)
+    {
+        budget.ThrowIfCancelled();
+        if (work > MaxWork)
         {
             throw budget.TooMuchWork();
         }

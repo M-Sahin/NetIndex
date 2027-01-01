@@ -33,6 +33,8 @@ internal sealed class PageTextReader(
     : BaseStreamProcessor<PageText>(
         pageNumber, resourceStore, scanner, contentParser, filters, cropBox, userSpaceUnit, rotation, in initialMatrix, options)
 {
+    private const long StepsPerNumber = 10;
+
     private int _formDepth;
 
     public override PageText Process(int pageNumberCurrent, IReadOnlyList<IGraphicsStateOperation> operations)
@@ -56,6 +58,7 @@ internal sealed class PageTextReader(
         in TransformationMatrix transformationMatrix,
         CharacterBoundingBox characterBoundingBox)
     {
+        budget.ThrowIfCancelled();
         var box = PerformantRectangleTransformer.Transform(
             in renderingMatrix,
             in textMatrix,
@@ -80,6 +83,11 @@ internal sealed class PageTextReader(
             throw budget.TooDeep(ParsingOptions.MaxStackDepth);
         }
 
+        if (formStream.StreamDictionary.TryGet(NameToken.Bbox, PdfScanner, out ArrayToken? corners))
+        {
+            budget.TakeSteps(StepsPerNumber * corners.Length);
+        }
+
         base.ProcessFormXObject(formStream, xObjectName);
         _formDepth--;
     }
@@ -90,6 +98,25 @@ internal sealed class PageTextReader(
 
     public override void SetInlineImageProperties(IReadOnlyDictionary<NameToken, IToken> properties)
     {
+        // A picture without these isn't one. Then its data may go on to the end of the page, and take the text with it.
+        Require(value => value is NumericToken, NameToken.Width, NameToken.W);
+        Require(value => value is NumericToken, NameToken.Height, NameToken.H);
+        if (!Has(value => value is BooleanToken { Data: true }, NameToken.ImageMask, NameToken.Im))
+        {
+            Require(value => value is NumericToken, NameToken.BitsPerComponent, NameToken.Bpc);
+            Require(value => value is NameToken or ArrayToken { Length: > 0 }, NameToken.ColorSpace, NameToken.Cs);
+        }
+
+        bool Has(Func<IToken, bool> isRight, NameToken name, NameToken shortName) =>
+            properties.Any(entry => (entry.Key == name || entry.Key == shortName) && isRight(entry.Value));
+
+        void Require(Func<IToken, bool> isRight, NameToken name, NameToken shortName)
+        {
+            if (!Has(isRight, name, shortName))
+            {
+                throw new PdfDocumentFormatException($"Inline image dictionary missing required entry {name}/{shortName}.");
+            }
+        }
     }
 
     public override void EndInlineImage(Memory<byte> bytes)

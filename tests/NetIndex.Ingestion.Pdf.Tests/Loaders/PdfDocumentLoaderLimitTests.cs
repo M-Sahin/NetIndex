@@ -76,6 +76,9 @@ public sealed class PdfDocumentLoaderLimitTests
     [InlineData("font")]
     [InlineData("objects")]
     [InlineData("object list")]
+    [InlineData("runs of a byte")]
+    [InlineData("zeros in text form")]
+    [InlineData("growing codes")]
     public async Task LoadAsync_StreamOverItsLimit_IsTooLargeAsync(string place)
     {
         const int size = 300_000;
@@ -87,10 +90,21 @@ public sealed class PdfDocumentLoaderLimitTests
                 .AddStream(5, PdfFile.Pack(PdfFile.Pack(spaces)), "/Filter[/FlateDecode/FlateDecode]").ToBytes(),
             "font" => PdfFile.WithFontProgram("FontFile2", new byte[size]).ToBytes(),
             "objects" => InObjectStream(new string(' ', size)),
+            "runs of a byte" => Content(
+                [(byte)(PdfFile.HelloContent.Length - 1), .. PdfFile.Bytes(PdfFile.HelloContent), .. Runs((size / 128) + 1)], "/RunLengthDecode"),
+            "zeros in text form" => Content(
+                [.. PdfFile.Bytes(Hex(PdfFile.HelloContent) + Repeat("20", size) + ">")], "/ASCIIHexDecode"),
+            "growing codes" => Content(GrowingCodes(size), "/LZWDecode"),
             _ => PdfFile.WithPage().ToBytesWithListInStream(padding: size),
         };
 
         await ShouldBeTooLargeAsync(file, o => o.MaxStreamBytes = size - 1, nameof(PdfDocumentLoaderOptions.MaxStreamBytes));
+        if (place == "growing codes")
+        {
+            // This one is only long, and holds no text.
+            return;
+        }
+
         (await LoadAsync(file, o => o.MaxStreamBytes = size + 1_000)).Content.Should().Contain(PdfFile.Hello);
     }
 
@@ -182,6 +196,8 @@ public sealed class PdfDocumentLoaderLimitTests
     [InlineData("values in a character map")]
     [InlineData("a glyph")]
     [InlineData("a glyph far away")]
+    [InlineData("objects with oddly written numbers")]
+    [InlineData("a row without length")]
     public async Task LoadAsync_PartThatContainsItself_IsTooLargeAsync(string place)
     {
         var file = place switch
@@ -197,6 +213,11 @@ public sealed class PdfDocumentLoaderLimitTests
                 .AddStream(7, "/X1 Do", "/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</XObject<</X1 6 0 R>>>>"),
             "values in the content" => PdfFile.WithPage(PdfFile.HelloContent + Repeat("<</A ", 20_000)),
             "values in a character map" => PdfFile.WithWideFont(new string('[', 20_000)),
+            "objects with oddly written numbers" => OddNumbers(),
+            "a row without length" => PdfFile.WithPage(content: null).AddStream(
+                5,
+                PdfFile.Pack(PdfFile.Bytes(PdfFile.HelloContent)),
+                PdfFile.Flate + "/DecodeParms<</Predictor 2/Colors -1/BitsPerComponent 1/Columns 1>>"),
             "a glyph" => PdfFile.WithFontProgram("FontFile2", FontProgram.TrueType(FontProgram.Composed(0), FontProgram.Composed(1))),
             _ => PdfFile.WithFontProgram(
                 "FontFile2",
@@ -208,6 +229,59 @@ public sealed class PdfDocumentLoaderLimitTests
         var failure = (await load.Should().ThrowAsync<NetIndexDocumentLoadException>()).Which;
         failure.Reason.Should().Be(DocumentLoadFailureReason.TooLarge);
         failure.Message.Should().StartWith("The PDF file ");
+    }
+
+    /// <summary>Lists that are small themselves but are gone through again and again have a limit too.</summary>
+    /// <param name="place">What is used again.</param>
+    [Theory]
+    [InlineData("names of fonts")]
+    [InlineData("blend modes")]
+    [InlineData("ranges of codes")]
+    [InlineData("one long code")]
+    public async Task LoadAsync_ListUsedTooOften_IsTooLargeAsync(string place)
+    {
+        const string form = "/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</Font 7 0 R>>";
+        var file = place switch
+        {
+            "names of fonts" => PdfFile.WithPage(Repeat("/X1 Do ", 10_000), "/XObject<</X1 6 0 R>>").AddStream(6, string.Empty, form)
+                .Add(7, $"<<{string.Concat(Enumerable.Range(0, 5_000).Select(i => $"/F{i} 3 0 R"))}>>"),
+            "blend modes" => PdfFile.WithPage(Repeat("/G1 gs ", 10_000), "/ExtGState<</G1 6 0 R>>")
+                .Add(6, $"<</BM[{Repeat("/A", 10_000)}]>>"),
+            "ranges of codes" => PdfFile.WithWideFont($"2000 begincodespacerange {Repeat("<0000> <0001> ", 2_000)}endcodespacerange"),
+            _ => PdfFile.WithWideFont($"1 begincodespacerange <{Repeat("00", 100)}> <{Repeat("FF", 100)}> endcodespacerange"),
+        };
+
+        var load = () => LoadAsync(file.ToBytes(), _ => { });
+
+        (await load.Should().ThrowAsync<NetIndexDocumentLoadException>()).Which.Reason.Should().Be(DocumentLoadFailureReason.TooLarge);
+    }
+
+    /// <summary>A part that several fonts share counts for each, because the library makes a copy for each.</summary>
+    /// <param name="part">What they share.</param>
+    [Theory]
+    [InlineData("glyph map")]
+    [InlineData("character map")]
+    public Task LoadAsync_PartSharedByFonts_CountsForEachAsync(string part)
+    {
+        const int count = 20;
+        var content = "BT " + string.Concat(Enumerable.Range(0, count).Select(i => $"/W{i} 9 Tf <0048> Tj ")) + "ET";
+        var fonts = string.Concat(Enumerable.Range(0, count).Select(i => $"/W{i} {20 + i} 0 R"));
+        var file = PdfFile.WithPage(content).Add(4, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 5 0 R"
+                + $"/Resources<</Font<<{fonts}>>>>>>")
+            .Add(7, "<</Type/FontDescriptor/FontName/X/Flags 4/FontBBox[0 0 9 9]/ItalicAngle 0/Ascent 9/Descent 0/CapHeight 9/StemV 9>>")
+            .AddStream(8, PdfFile.Pack(new byte[part == "glyph map" ? 200_000 : 2]), PdfFile.Flate)
+            .AddStream(9, part == "glyph map"
+                ? $"begincmap {SimpleCodes}endcmap"
+                : $"begincmap /CMapName {SimpleCodes}1 beginbfrange <0000> <1000> <0041> endbfrange endcmap");
+        for (var i = 0; i < count; i++)
+        {
+            file.Add(20 + i, $"<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[{50 + i} 0 R]/ToUnicode 9 0 R>>")
+                .Add(50 + i, "<</Type/Font/Subtype/CIDFontType2/BaseFont/X/FontDescriptor 7 0 R/CIDToGIDMap 8 0 R"
+                    + "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>");
+        }
+
+        return ShouldBeTooLargeAsync(
+            file.ToBytes(), o => o.MaxTotalStreamBytes = 4_500_000, nameof(PdfDocumentLoaderOptions.MaxTotalStreamBytes));
     }
 
     /// <summary>The shapes in a font count with everything they are made of.</summary>
@@ -246,6 +320,9 @@ public sealed class PdfDocumentLoaderLimitTests
     [InlineData("a font with one composed glyph")]
     [InlineData("a font with a subroutine")]
     [InlineData("states restored too often")]
+    [InlineData("a picture with what looks like an object in it")]
+    [InlineData("another file in it with the same numbers")]
+    [InlineData("names that changed places")]
     public Task LoadAsync_UnusualFile_LoadsAsync(string place)
     {
         var file = place switch
@@ -257,12 +334,22 @@ public sealed class PdfDocumentLoaderLimitTests
             "a font with one composed glyph" => PdfFile.WithFontProgram(
                 "FontFile2", FontProgram.TrueType(FontProgram.Composed(1), FontProgram.Points(10))).ToBytes(),
             "a font with a subroutine" => Compact([32, 29, 14], [11]),
+            "a picture with what looks like an object in it" => PdfFile.WithPage()
+                .AddStream(6, " obj " + Repeat("[]", 200_000), "/Type/XObject/Subtype/Image/Width 9/Height 9").ToBytes(),
+            "another file in it with the same numbers" => Names(6, 7)
+                .AddStream(9, "7 0 obj\n<</Type/Pages/Kids[6 0 R]/Count 1>>\nendobj\n6 0 obj\n<</Type/Page/Parent 7 0 R>>\nendobj\n")
+                .ToBytes(),
+            "names that changed places" => Names(6, 7).Add(1, "<</Type/Catalog/Pages 2 0 R/Names<</Dests 7 0 R>>>>")
+                .Add(7, "<</Kids[6 0 R]>>").Add(6, "<</Names[(a)[4 0 R/Fit]]/Limits[(a)(a)]>>").ToBytes(),
             _ => PdfFile.WithPage("Q Q Q " + PdfFile.HelloContent).ToBytes(),
         };
 
         var load = () => LoadAsync(file, _ => { });
 
         return load.Should().NotThrowAsync();
+
+        static PdfFile Names(int from, int to) => PdfFile.WithPage(catalog: $"/Names<</Dests {from} 0 R>>")
+            .Add(from, $"<</Kids[{to} 0 R]>>").Add(to, "<</Names[(a)[4 0 R/Fit]]/Limits[(a)(a)]>>");
     }
 
     /// <summary>Colours and pictures are not read, so what is wrong with them doesn't stop the text.</summary>
@@ -300,12 +387,17 @@ public sealed class PdfDocumentLoaderLimitTests
     [InlineData("font")]
     [InlineData("form")]
     [InlineData("file")]
+    [InlineData("picture that takes the text after it")]
+    [InlineData("password")]
     public async Task LoadAsync_DamagedText_FailsAsBeforeAsync(string place)
     {
         var file = place switch
         {
             "font" => PdfFile.WithPage(PdfFile.HelloContent.Replace("F1", "F9", StringComparison.Ordinal)).ToBytes(),
             "form" => PdfFile.WithPage(PdfFile.HelloContent + "/X9 Do").ToBytes(),
+            "picture that takes the text after it" => PdfFile.WithPage(
+                PdfFile.HelloContent + "BI /W 4 ID abcdef " + PdfFile.HelloContent).ToBytes(),
+            "password" => EncryptedFile.NeedsPassword,
             _ => "this is no PDF file"u8.ToArray(),
         };
 
@@ -386,6 +478,33 @@ public sealed class PdfDocumentLoaderLimitTests
 
         create.Should().Throw<NetIndexConfigurationException>().WithMessage($"*{option}*");
     }
+
+    private static byte[] Content(byte[] data, string filter) =>
+        PdfFile.WithPage(content: null).AddStream(5, data, $"/Filter{filter}").ToBytes();
+
+    private static string Hex(string text) => Convert.ToHexString(PdfFile.Bytes(text));
+
+    /// <summary>Makes runs of 128 spaces, each two bytes long.</summary>
+    private static IEnumerable<byte> Runs(int count) => Enumerable.Repeat<byte[]>([129, (byte)' '], count).SelectMany(run => run);
+
+    /// <summary>Makes LZW data in which every code stands for one byte more than the one before it.</summary>
+    private static byte[] GrowingCodes(int size)
+    {
+        const int start = 256;
+        List<(int Code, int Width)> codes = [(start, 9), (' ', 9)];
+        for (int code = start + 2, total = 1; total < size; code++)
+        {
+            total += code - start;
+            codes.Add((code, code < 511 ? 9 : code < 1023 ? 10 : code < 2047 ? 11 : 12));
+        }
+
+        var bits = string.Concat(codes.Select(item => Convert.ToString(item.Code, 2).PadLeft(item.Width, '0')));
+        return [.. bits.Chunk(8).Select(chunk => Convert.ToByte(new string(chunk).PadRight(8, '0'), 2))];
+    }
+
+    /// <summary>Makes names that contain each other, in objects whose numbers only the library reads the right way.</summary>
+    private static PdfFile OddNumbers() => PdfFile.WithPage(catalog: "/Names<</Dests 7 0 R>>")
+        .AddRaw(7, "7 0 %9 0\nobj\n<</Kids[8 0 R]>>\nendobj\n").Add(8, "<</Kids[7 0 R]>>");
 
     private static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
 

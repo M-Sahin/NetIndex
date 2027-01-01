@@ -12,11 +12,14 @@ namespace NetIndex.Ingestion.Pdf.Internal;
 internal sealed class PdfReadBudget(PdfDocumentLoaderOptions options, CancellationToken cancellationToken)
 {
     private const int MinStreamBytes = 1024;
+    private const long MaxSteps = 500_000_000;
 
     private NetIndexDocumentLoadException? _refusal;
     private long _totalStreamBytes;
     private long _contentBytes;
     private long _totalContentBytes;
+    private long _totalCheckedBytes;
+    private long _steps;
 
     public PdfDocumentLoaderOptions Options => options;
 
@@ -48,11 +51,7 @@ internal sealed class PdfReadBudget(PdfDocumentLoaderOptions options, Cancellati
     public StreamMeter StartStream(StreamUse use)
     {
         ThrowIfRefused();
-        if (use != StreamUse.Check)
-        {
-            TakeTotal(MinStreamBytes);
-        }
-
+        TakeTotal(MinStreamBytes, use);
         return new StreamMeter(this, use);
     }
 
@@ -114,9 +113,28 @@ internal sealed class PdfReadBudget(PdfDocumentLoaderOptions options, Cancellati
     /// <summary>Gets how much more memory the objects in object streams may take, which counts as unpacked bytes.</summary>
     public long ObjectMemoryLeft => options.MaxTotalStreamBytes - _totalStreamBytes;
 
-    public void TakeObjectMemory(long bytes) => TakeTotal(bytes);
+    public void TakeObjectMemory(long bytes)
+    {
+        _totalStreamBytes += bytes;
+        if (_totalStreamBytes > options.MaxTotalStreamBytes)
+        {
+            throw TooManyObjects();
+        }
+    }
 
-    public NetIndexDocumentLoadException TooManyObjects() => TotalTooLarge();
+    public NetIndexDocumentLoadException TooManyObjects() =>
+        TooLarge("has objects and fonts that take more bytes of memory", options.MaxTotalStreamBytes, nameof(options.MaxTotalStreamBytes));
+
+    /// <summary>Counts small steps that a page makes the library take again and again.</summary>
+    public void TakeSteps(long steps)
+    {
+        ThrowIfCancelled();
+        _steps += steps;
+        if (_steps > MaxSteps)
+        {
+            throw TooMuchWork();
+        }
+    }
 
     /// <summary>Refuses the file for another reason that makes its cost unknown.</summary>
     public NetIndexDocumentLoadException Refuse(string message) =>
@@ -133,10 +151,12 @@ internal sealed class PdfReadBudget(PdfDocumentLoaderOptions options, Cancellati
         }
     }
 
-    private void TakeTotal(long bytes)
+    private void TakeTotal(long bytes, StreamUse use)
     {
-        _totalStreamBytes += bytes;
-        if (_totalStreamBytes > options.MaxTotalStreamBytes)
+        // A stream that is looked at first is unpacked twice, and each time counts for itself.
+        ref var total = ref use == StreamUse.Check ? ref _totalCheckedBytes : ref _totalStreamBytes;
+        total += bytes;
+        if (total > options.MaxTotalStreamBytes)
         {
             throw TotalTooLarge();
         }
@@ -168,10 +188,7 @@ internal sealed class PdfReadBudget(PdfDocumentLoaderOptions options, Cancellati
                 throw budget.TooLarge("unpacks a stream to more bytes", budget.Options.MaxStreamBytes, nameof(budget.Options.MaxStreamBytes));
             }
 
-            if (use != StreamUse.Check)
-            {
-                budget.TakeTotal(Math.Max(0, _bytes - before));
-            }
+            budget.TakeTotal(Math.Max(0, _bytes - before), use);
         }
     }
 }

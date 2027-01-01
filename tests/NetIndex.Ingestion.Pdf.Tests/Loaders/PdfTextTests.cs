@@ -19,6 +19,7 @@ public sealed class PdfTextTests
     /// <param name="kind">What the file shows.</param>
     [Theory]
     [InlineData("fixture")]
+    [InlineData("encrypted")]
     [InlineData("rotated text")]
     [InlineData("rotated pages")]
     [InlineData("columns")]
@@ -30,7 +31,12 @@ public sealed class PdfTextTests
     [InlineData("font from a graphics state")]
     public async Task LoadAsync_ReadsTheSameTextAsTheLibraryAsync(string kind)
     {
-        var file = kind == "fixture" ? Fixture() : Make(kind).ToBytes();
+        var file = kind switch
+        {
+            "fixture" => Fixture(),
+            "encrypted" => EncryptedFile.Readable,
+            _ => Make(kind).ToBytes(),
+        };
 
         await using var stream = new MemoryStream(file);
         var loader = new PdfDocumentLoader(MsOptions.Create(new PdfDocumentLoaderOptions { MinimumTextPerPageThreshold = 0 }));
@@ -85,8 +91,7 @@ public sealed class PdfTextTests
             "BT /F1 10 Tf 50 700 Td [(ker)-20(ned)-400(words)300(back)]TJ 3 Tc (wide)Tj 0 Tc 10 Tw (a b)Tj 50 Tz (narrow)Tj 100 Tz 5 Ts (up)Tj "
             + "0 Ts 14 TL (quoted)' 2 1 (twice)\" ( )Tj (  )Tj (end )Tj 3 Tr (hidden)Tj ET"),
         "fonts" => PdfFile.WithPage(
-            "BT /F1 9 Tf 50 700 Td (one)Tj /F2 14 Tf (two)Tj 0 -3 Td /F3 9 Tf <004800650078>Tj ET",
-            "/XObject<<>>")
+            "BT /F1 9 Tf 50 700 Td (one)Tj /F2 14 Tf (two)Tj 0 -3 Td /F3 9 Tf <004800650078>Tj ET")
             .Add(4, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 5 0 R/Resources<</Font<</F1 3 0 R/F3 10 0 R"
                 + "/F2<</Type/Font/Subtype/Type1/BaseFont/Times-Bold>>>>>>>>")
             .Add(6, "<</Type/Font/Subtype/CIDFontType2/BaseFont/X/FontDescriptor 7 0 R/DW 700"

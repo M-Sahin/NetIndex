@@ -46,10 +46,14 @@ internal sealed class ParagraphCollector(WordReadBudget budget)
         }
 
         _finished.Sort(static (left, right) => left.Order.CompareTo(right.Order));
+
+        // To copy a piece out of a builder takes longer the longer that is, and there can be many pieces.
+        var text = _finished.Count > 1 ? _text.ToString() : null;
         foreach (var (_, start, length) in _finished)
         {
             budget.TakeText((long)length + Environment.NewLine.Length);
-            _result.Append(_text, start, length).AppendLine();
+            _ = text is null ? _result.Append(_text, start, length) : _result.Append(text, start, length);
+            _result.AppendLine();
             Count++;
         }
 

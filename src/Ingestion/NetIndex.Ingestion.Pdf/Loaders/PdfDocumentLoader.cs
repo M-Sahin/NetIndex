@@ -45,6 +45,7 @@ public sealed class PdfDocumentLoader : IDocumentLoader<PdfFormat>
     /// Optional vision extractor used when extracted text is below the threshold.
     /// When <see langword="null"/>, a scanned PDF throws <see cref="NetIndexOcrNotInstalledException"/>.
     /// </param>
+    /// <exception cref="NetIndexConfigurationException">Thrown when a limit in the options is below 1.</exception>
     public PdfDocumentLoader(IOptions<PdfDocumentLoaderOptions> options, IVisionExtractor? extractor)
     {
         ArgumentNullException.ThrowIfNull(options);

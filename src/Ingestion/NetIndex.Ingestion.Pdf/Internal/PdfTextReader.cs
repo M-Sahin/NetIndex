@@ -42,7 +42,7 @@ internal static class PdfTextReader
             var graph = new PdfObjectGraph(budget);
             new PdfObjectCheck(file, budget, graph).Run();
             var log = new PageReadLog(budget);
-            using var stream = new GuardedFileStream(file, budget);
+            using var stream = new GuardedFileStream(file, budget, graph);
             using var document = PdfDocument.Open(
                 stream,
                 new ParsingOptions

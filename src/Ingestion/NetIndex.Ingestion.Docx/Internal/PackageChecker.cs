@@ -9,7 +9,9 @@ namespace NetIndex.Ingestion.Docx.Internal;
 internal static class PackageChecker
 {
     private const int MinimumListBytes = 1_000;
-    private const int FileEntryBytes = 100;
+
+    /// <summary>What an entry of the archive takes once it is opened as a part of the package.</summary>
+    private const int FileEntryBytes = 1_000;
 
     public static void Check(MemoryStream package, WordReadBudget budget)
     {

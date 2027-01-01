@@ -9,6 +9,7 @@ internal static class CompactFontCheck
 {
     private const int ItemCost = 32;
     private const int GlyphCost = 200;
+    private const long StepsPerByte = 20;
     private const int TwoBytes = 12 << 8;
     private const int GlyphPrograms = 17;
     private const int Private = 18;
@@ -30,7 +31,7 @@ internal static class CompactFontCheck
         var shared = ReadList(reader, cost);
         for (var i = 0; i < names.Count; i++)
         {
-            CheckFont(reader, ReadValues(fonts[i]), shared, cost);
+            CheckFont(reader, ReadValues(fonts[i], cost), shared, cost);
         }
     }
 
@@ -49,7 +50,7 @@ internal static class CompactFontCheck
         if (font.ContainsKey(IsForCid))
         {
             reader.Position = First(font, FontList, 0);
-            var parts = ReadList(reader, cost).ConvertAll(part => ReadSubroutines(reader, ReadValues(part), cost));
+            var parts = ReadList(reader, cost).ConvertAll(part => ReadSubroutines(reader, ReadValues(part, cost), cost));
             reader.Position = First(font, FontChoice, 0);
             var choice = ReadChoice(reader, glyphs.Count);
             ownOf = glyph => choice(glyph) is var part && part >= 0 && part < parts.Count ? parts[part] ?? own : own;
@@ -70,7 +71,7 @@ internal static class CompactFontCheck
             return null;
         }
 
-        var values = ReadValues(reader.Data.Slice(place[1], place[0]));
+        var values = ReadValues(reader.Data.Slice(place[1], place[0]), cost);
         if (!values.ContainsKey(LocalSubroutines))
         {
             return null;
@@ -111,8 +112,9 @@ internal static class CompactFontCheck
     }
 
     /// <summary>Reads the values of a dictionary by operator, where an operator of two bytes has the first in its high byte.</summary>
-    private static Dictionary<int, int[]> ReadValues(ReadOnlyMemory<byte> data)
+    private static Dictionary<int, int[]> ReadValues(ReadOnlyMemory<byte> data, FontCost cost)
     {
+        cost.TakeWork(StepsPerByte * data.Length);
         var reader = new Reader(data);
         var values = new Dictionary<int, int[]>();
         var operands = new List<int>();

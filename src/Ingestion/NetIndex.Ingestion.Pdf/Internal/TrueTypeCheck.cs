@@ -22,6 +22,7 @@ internal sealed class TrueTypeCheck(ReadOnlyMemory<byte> font, FontCost cost)
     private readonly Dictionary<string, (long Offset, long Length)> _tables = new(StringComparer.OrdinalIgnoreCase);
     private ReadOnlyMemory<byte> _glyphData;
     private long[] _points = [];
+    private long[] _contours = [];
     private long[] _composites = [];
 
     public void Run()
@@ -171,6 +172,7 @@ internal sealed class TrueTypeCheck(ReadOnlyMemory<byte> font, FontCost cost)
         var places = _tables["loca"].Offset;
         _glyphData = Copy("glyf");
         _points = new long[count];
+        _contours = new long[count];
         _composites = new long[count];
         long Place(int index) => isLong ? Long(font, places + (4L * index)) : 2L * Short(font, places + (2L * index));
         for (var i = 0; i < count; i++)
@@ -191,6 +193,7 @@ internal sealed class TrueTypeCheck(ReadOnlyMemory<byte> font, FontCost cost)
             {
                 var end = place + GlyphHeaderBytes + (2L * contours);
                 _points[i] = Short(_glyphData, end - 2) + 1;
+                _contours[i] = contours;
                 cost.Take(ItemCost + (2L * contours) + Short(_glyphData, end) + (_points[i] * PointCost));
             }
         }
@@ -220,6 +223,7 @@ internal sealed class TrueTypeCheck(ReadOnlyMemory<byte> font, FontCost cost)
 
         _points[glyph] = InProgress;
         var points = 0L;
+        var contours = 0L;
         var at = _composites[glyph];
         int flags;
         do
@@ -240,13 +244,15 @@ internal sealed class TrueTypeCheck(ReadOnlyMemory<byte> font, FontCost cost)
             {
                 // Every part is merged into a copy of all the parts before it.
                 points += partPoints;
-                cost.TakeWork(points + 1);
+                contours += _contours[part];
+                cost.TakeWork(points + contours + 1);
                 cost.Take(0);
             }
         }
         while ((flags & 0x20) != 0);
 
         cost.Take(ItemCost + (points * PointCost));
+        _contours[glyph] = contours;
         return _points[glyph] = points;
     }
 }

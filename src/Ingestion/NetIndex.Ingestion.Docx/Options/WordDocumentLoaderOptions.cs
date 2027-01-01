@@ -21,12 +21,13 @@ public sealed class WordDocumentLoaderOptions
 
     /// <summary>
     /// Maximum size of one unpacked part that is read (the document itself, a header, a footer or the properties), in
-    /// characters, mark-up included. Default is 100,000,000, minimum 1.
+    /// characters, mark-up included. Every element counts as three characters more. In another encoding than UTF-8, every
+    /// byte counts as a character. Default is 100,000,000, minimum 1.
     /// </summary>
     public long MaxPartCharacters { get; set; } = 100_000_000;
 
     /// <summary>
-    /// Maximum size of all unpacked parts that are read together, in characters, mark-up included.
+    /// Maximum size of all unpacked parts that are read together, counted as for <see cref="MaxPartCharacters"/>.
     /// Default is 100,000,000, minimum 1.
     /// </summary>
     public long MaxTotalPartCharacters { get; set; } = 100_000_000;
@@ -45,7 +46,7 @@ public sealed class WordDocumentLoaderOptions
     /// <summary>
     /// Maximum size of the unpacked lists that describe the package (its content types and all its relationships)
     /// together, in bytes. Every relationship list counts as at least 1,000 bytes, and every file in the package as
-    /// 100 bytes more. Default is 10,000,000, minimum 1.
+    /// 1,000 bytes more. Default is 10,000,000, minimum 1.
     /// </summary>
     public long MaxPackageListBytes { get; set; } = 10_000_000;
 

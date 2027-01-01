@@ -10,6 +10,10 @@ internal static class CharacterMapCheck
     private const int CharacterCost = 64;
     private const int IncludedMapCost = 4 * 1024 * 1024;
 
+    /// <summary>The library goes through all of these for each character it draws. Real fonts have a handful.</summary>
+    private const int MaxCodeRanges = 1_000;
+    private const int MaxCodeBytes = 64;
+
     private static readonly Dictionary<NameToken, IReadOnlyList<NameToken>> RequiredKeys = new()
     {
         [NameToken.CidSystemInfo] = [NameToken.Registry, NameToken.Ordering, NameToken.Supplement],
@@ -35,8 +39,7 @@ internal static class CharacterMapCheck
                     cost.Take(IncludedMapCost);
                     break;
                 case "begincodespacerange" when previous is NumericToken count:
-                    cost.Budget.CheckDeclared(count.Int);
-                    cost.Take(Math.Max(0, count.Int) * (long)CharacterCost);
+                    CheckCodeRanges(count.Int, scanner, cost);
                     break;
                 case "beginbfrange":
                     CountRanges(scanner, cost);
@@ -49,6 +52,24 @@ internal static class CharacterMapCheck
             }
 
             previous = token;
+        }
+    }
+
+    private static void CheckCodeRanges(int count, CoreTokenScanner scanner, FontCost cost)
+    {
+        cost.Budget.CheckDeclared(count);
+        if (count > MaxCodeRanges)
+        {
+            throw cost.Budget.Fixed("has a font with more ranges of codes", MaxCodeRanges);
+        }
+
+        for (var i = 0; i < 2 * count && scanner.MoveNext() && scanner.CurrentToken is HexToken code; i++)
+        {
+            cost.Take(CharacterCost);
+            if (code.Bytes.Length > MaxCodeBytes)
+            {
+                throw cost.Budget.Fixed("has a font with a code of more bytes", MaxCodeBytes);
+            }
         }
     }
 

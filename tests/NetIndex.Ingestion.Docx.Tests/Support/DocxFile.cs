@@ -14,6 +14,7 @@ internal sealed class DocxFile
 
     private readonly Dictionary<string, string> _parts = [];
     private readonly StringBuilder _types = new();
+    private Encoding? _encoding;
     private readonly StringBuilder _relationships = new();
     private readonly StringBuilder _packageRelationships = new();
 
@@ -75,6 +76,14 @@ internal sealed class DocxFile
         return this;
     }
 
+    /// <summary>Writes the parts in another encoding than UTF-8.</summary>
+    public DocxFile In(Encoding encoding)
+    {
+        _encoding = encoding;
+        _parts["word/document.xml"] = $"<?xml version=\"1.0\" encoding=\"{encoding.WebName}\"?>" + _parts["word/document.xml"];
+        return this;
+    }
+
     public byte[] ToBytes()
     {
         using var file = new MemoryStream();
@@ -89,7 +98,7 @@ internal sealed class DocxFile
             Write(archive, "word/_rels/document.xml.rels", List(_relationships.ToString()));
             foreach (var (name, xml) in _parts)
             {
-                Write(archive, name, xml);
+                Write(archive, name, xml, name == "word/document.xml" ? _encoding : null);
             }
         }
 
@@ -120,9 +129,9 @@ internal sealed class DocxFile
     private static string List(string relationships) =>
         $"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{relationships}</Relationships>";
 
-    private static void Write(ZipArchive archive, string name, string content)
+    private static void Write(ZipArchive archive, string name, string content, Encoding? encoding = null)
     {
-        using var writer = new StreamWriter(archive.CreateEntry(name).Open());
+        using var writer = new StreamWriter(archive.CreateEntry(name).Open(), encoding ?? new UTF8Encoding());
         writer.Write(content);
     }
 

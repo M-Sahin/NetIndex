@@ -1,3 +1,4 @@
+using System.Text;
 using System.Xml;
 using FluentAssertions;
 using NetIndex.Core.Abstractions;
@@ -22,8 +23,8 @@ public sealed class WordDocumentLoaderLimitTests
     {
         var file = new DocxFile(string.Concat(Enumerable.Repeat("<w:p/>", 2_000))).ToBytes();
 
-        await ShouldBeTooLargeAsync(file, o => o.MaxPartCharacters = 12_000, nameof(WordDocumentLoaderOptions.MaxPartCharacters));
-        (await LoadAsync(file, o => o.MaxPartCharacters = 13_000)).Content.Should().BeEmpty();
+        await ShouldBeTooLargeAsync(file, o => o.MaxPartCharacters = 18_000, nameof(WordDocumentLoaderOptions.MaxPartCharacters));
+        (await LoadAsync(file, o => o.MaxPartCharacters = 19_000)).Content.Should().BeEmpty();
     }
 
     /// <summary>Characters are counted, not bytes: text in another script is not refused earlier.</summary>
@@ -34,6 +35,20 @@ public sealed class WordDocumentLoaderLimitTests
         var file = new DocxFile(DocxFile.Paragraph(text)).ToBytes();
 
         (await LoadAsync(file, o => o.MaxPartCharacters = 4_000)).Content.Should().Be(text + Line);
+    }
+
+    /// <summary>In any other encoding than UTF-8 every byte counts.</summary>
+    [Fact]
+    public async Task LoadAsync_TextInAnotherEncoding_IsCountedAsWellAsync()
+    {
+        foreach (var (encoding, letter) in new[] { (Encoding.Latin1, '\u00A0'), (Encoding.Unicode, '\u8080') })
+        {
+            var file = new DocxFile(DocxFile.Paragraph("x" + new string(letter, 20_000))).In(encoding).ToBytes();
+
+            await ShouldBeTooLargeAsync(
+                file, o => o.MaxPartCharacters = 19_000, nameof(WordDocumentLoaderOptions.MaxPartCharacters));
+            (await LoadAsync(file, _ => { })).Content.Should().HaveLength(20_001 + Line.Length);
+        }
     }
 
     /// <summary>Parts that each fit are refused when they don't fit together.</summary>
@@ -127,7 +142,7 @@ public sealed class WordDocumentLoaderLimitTests
         {
             "relationships" => file.Links(300),
             "content types" => file.ContentTypes(500),
-            _ => file.EmptyFiles(300),
+            _ => file.EmptyFiles(60),
         };
 
         await ShouldBeTooLargeAsync(

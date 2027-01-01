@@ -19,11 +19,11 @@ A `.docx` is a compressed package, so a small file can unpack to a very large on
 | Limit | Default |
 |---|---|
 | `MaxInputSizeBytes`: the file itself | 100 MiB |
-| `MaxPartCharacters`: one unpacked part that is read | 100,000,000 characters |
+| `MaxPartCharacters`: one unpacked part that is read, where each element counts for three more | 100,000,000 characters |
 | `MaxTotalPartCharacters`: all unpacked parts that are read | 100,000,000 characters |
 | `MaxTextCharacters`: the extracted text | 20,000,000 characters |
 | `MaxNestingDepth`: elements inside elements | 1,000 levels |
-| `MaxPackageListBytes`: the package's content types and relationships | 10,000,000 bytes |
+| `MaxPackageListBytes`: the package's content types and relationships, where each file in the package counts for 1,000 more | 10,000,000 bytes |
 
 A file over a limit fails with `NetIndexDocumentLoadException`, reason `TooLarge`, and the message names the option. It is refused while it is unpacked and never cut short. Parts that hold no text of the document, such as pictures and styles, are not unpacked and don't count.
 

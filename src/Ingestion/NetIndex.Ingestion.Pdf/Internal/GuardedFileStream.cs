@@ -8,7 +8,7 @@ namespace NetIndex.Ingestion.Pdf.Internal;
 /// the file says. So a small file with many such references can take hours, and objects that refer to each other can use up
 /// the stack, which ends the process. Both show up here.
 /// </remarks>
-internal sealed class GuardedFileStream(ReadOnlyMemory<byte> file, PdfReadBudget budget) : Stream
+internal sealed class GuardedFileStream(ReadOnlyMemory<byte> file, PdfReadBudget budget, PdfObjectGraph graph) : Stream
 {
     /// <summary>Reading single bytes is the slow part, so a byte that is copied with others counts for a part of one.</summary>
     private const int BytesCopiedPerUnit = 16;
@@ -38,7 +38,7 @@ internal sealed class GuardedFileStream(ReadOnlyMemory<byte> file, PdfReadBudget
     /// <summary>Gets the work done so far, in bytes read one by one.</summary>
     public long Work => _work;
 
-    public static long MaxWork(long fileLength) => (512L * 1024 * 1024) + (4 * fileLength);
+    public static long MaxWork(long fileLength) => (128L * 1024 * 1024) + (4 * fileLength);
 
     public override int ReadByte()
     {
@@ -47,7 +47,20 @@ internal sealed class GuardedFileStream(ReadOnlyMemory<byte> file, PdfReadBudget
             Check();
         }
 
-        return _position < file.Length ? file.Span[(int)_position++] : -1;
+        if (_position >= file.Length)
+        {
+            return -1;
+        }
+
+        var value = file.Span[(int)_position];
+        if (value == 'j')
+        {
+            // The library reads an object byte by byte, and this is where the word in front of it ends.
+            graph.OnRead((int)_position);
+        }
+
+        _position++;
+        return value;
     }
 
     public override int Read(Span<byte> buffer)

@@ -95,6 +95,14 @@ internal sealed class PdfFile
         return this;
     }
 
+    /// <summary>Adds an object as it is, with its own start and end.</summary>
+    public PdfFile AddRaw(int number, string text)
+    {
+        _offsets[number] = _file.Position;
+        Write(text);
+        return this;
+    }
+
     public PdfFile AddStream(int number, string data, string entries = "") => AddStream(number, Bytes(data), entries);
 
     public PdfFile AddStream(int number, byte[] data, string entries = "")

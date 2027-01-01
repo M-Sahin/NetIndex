@@ -224,11 +224,14 @@ internal sealed class BoundedFilter(
             return false;
         }
 
-        var bits = Math.Abs((double)Math.Min(parameters.GetIntOrDefault(NameToken.Colors, 1), 32))
-            * Math.Abs((double)parameters.GetIntOrDefault(NameToken.BitsPerComponent, 8))
-            * Math.Abs((double)parameters.GetIntOrDefault(NameToken.Columns, 1));
-        budget.CheckDeclared(bits / 8);
-        if (bits == 0)
+        var colours = Math.Min(parameters.GetIntOrDefault(NameToken.Colors, 1), 32);
+        var bits = parameters.GetIntOrDefault(NameToken.BitsPerComponent, 8);
+        var columns = parameters.GetIntOrDefault(NameToken.Columns, 1);
+        budget.CheckDeclared(Math.Abs((double)colours * bits * columns / 8));
+
+        // The library rounds like this. From ten on, a byte in front of each row keeps it going.
+        const int firstWithRowByte = 10;
+        if (((columns * colours * bits) + 7) / 8 == 0 && predictor < firstWithRowByte)
         {
             throw budget.Refuse("The PDF file has a stream with rows of no length, so reading it would never end.");
         }

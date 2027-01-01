@@ -11,28 +11,34 @@ namespace NetIndex.Ingestion.Pdf.Internal;
 /// <remarks>
 /// Opening a file already follows its trees of pages and names, and unpacks its lists of objects with the library's own
 /// filters. What those would cost is found out here. An object is looked for everywhere, also where the file doesn't say that
-/// there is one, because a file can send the library to any place in it.
+/// there is one, because a file can send the library to any place in it. So what is found may be the middle of a picture or
+/// another file, and it only counts once the library reads that place (<see cref="PdfObjectGraph.OnRead"/>).
 /// </remarks>
 internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget budget, PdfObjectGraph graph)
 {
     /// <summary>How deep the library nests values.</summary>
     public const int MaxNesting = 256;
 
-    private const long MaxObjectMemory = 128 * 1024 * 1024;
+    private const int MaxObjectMemory = 32 * 1024 * 1024;
+
+    /// <summary>A file whose parts are read once needs no more than its length; only parts inside each other need more.</summary>
+    private const long SpareWork = 64 * 1024 * 1024;
 
     private readonly MemoryInputBytes _bytes = new(file);
     private readonly List<(DictionaryToken Dictionary, int Start)> _objectStreams = [];
     private bool _isEncrypted;
     private long _work;
     private long _rows;
+    private int _cost;
+    private bool _isTooCostly;
 
     public void Run()
     {
         FindAll("obj"u8, static (check, index) =>
         {
-            if (!check.EndsAt("end"u8, index))
+            if (!check.IsInsideWord(index))
             {
-                check.Read(index + "obj"u8.Length, check.ReadNumber(index));
+                check.Read(index + "obj"u8.Length, check.ReadNumber(index), readAt: index + "ob"u8.Length);
             }
         });
 
@@ -42,7 +48,7 @@ internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget bu
             var next = index + "endstream"u8.Length;
             if (!check.Skip(next).StartsWith("endobj"u8))
             {
-                check.Read(next, number: null);
+                check.Read(next, number: null, readAt: null);
             }
         });
 
@@ -100,13 +106,23 @@ internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget bu
                         break;
                     }
                 }
+
+                if (_isTooCostly)
+                {
+                    throw TooCostly();
+                }
             }
 
             start++;
         }
     }
 
-    private bool EndsAt(ReadOnlySpan<byte> word, int index) => file.Span[..index].EndsWith(word);
+    /// <summary>Whether a letter comes right before, unless that is the exponent of a number.</summary>
+    private bool IsInsideWord(int index) =>
+        index > 0 && char.IsAsciiLetter((char)file.Span[index - 1]) && file.Span[index - 1] is not ((byte)'e' or (byte)'E');
+
+    private bool IsAfterNumberOrSpace(int index) =>
+        index > 0 && (IsSpace(file.Span[index - 1]) || file.Span[index - 1] is >= (byte)'0' and <= (byte)'9');
 
     private ReadOnlySpan<byte> Skip(int start)
     {
@@ -119,39 +135,72 @@ internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget bu
     }
 
     /// <summary>Reads the number and the generation in front of an object, or nothing if they are written in an unusual way.</summary>
-    private IndirectReference? ReadNumber(int end)
-    {
-        var generation = ReadDigits(ref end, needsSpace: false);
-        var number = ReadDigits(ref end, needsSpace: true);
-        var isPlain = end < 0 || file.Span[end] is not ((byte)'.' or (byte)'+' or (byte)'-');
-        return isPlain && number is >= 0 and <= int.MaxValue && generation is >= 0 and <= ushort.MaxValue
+    private IndirectReference? ReadNumber(int end) =>
+        ReadNumberBefore(ref end) is { } generation and <= ushort.MaxValue && end > 0 && IsSpace(file.Span[end - 1])
+            && ReadNumberBefore(ref end) is { } number
             ? new IndirectReference(number, (int)generation)
             : null;
-    }
 
-    private long ReadDigits(ref int end, bool needsSpace)
+    /// <summary>Reads a number that ends before the given place, apart from spaces, and moves the place to its start.</summary>
+    private long? ReadNumberBefore(ref int end)
     {
-        // The end is where the next word starts at first, and the last byte that wasn't used afterwards.
-        var last = needsSpace ? end : end - 1;
-        var hasSpace = false;
-        while (last >= 0 && IsSpace(file.Span[last]))
+        var last = end;
+        while (last > 0 && IsSpace(file.Span[last - 1]))
         {
             last--;
-            hasSpace = true;
+        }
+
+        if (file.Span[last..end].IndexOfAny((byte)'\r', (byte)'\n') >= 0)
+        {
+            // What looks like a number may be the end of a comment.
+            var line = file.Span[..last];
+            if (line[(line.LastIndexOfAny((byte)'\r', (byte)'\n') + 1)..].Contains((byte)'%'))
+            {
+                return null;
+            }
         }
 
         var first = last;
-        while (first >= 0 && file.Span[first] is >= (byte)'0' and <= (byte)'9')
+        while (first > 0 && file.Span[first - 1] is (>= (byte)'0' and <= (byte)'9') or (byte)'.' or (byte)'+' or (byte)'-')
         {
             first--;
         }
 
+        var isExponent = first > 1 && file.Span[first - 1] is (byte)'e' or (byte)'E' && file.Span[first - 2] is (>= (byte)'0' and <= (byte)'9') or (byte)'.';
         end = first;
-        return (hasSpace || !needsSpace) && Utf8Parser.TryParse(file.Span[(first + 1)..(last + 1)], out long value, out _) ? value : -1;
+        return !isExponent && Utf8Parser.TryParse(file.Span[first..last], out double value, out var length) && length == last - first
+            && value is >= 0 and <= int.MaxValue
+            ? (long)value
+            : null;
     }
 
     /// <summary>Reads the values of an object until its end or its stream.</summary>
-    private void Read(int start, IndirectReference? number)
+    /// <param name="start">Where the values start.</param>
+    /// <param name="number">The number of the object, if it can be read.</param>
+    /// <param name="readAt">The last byte of the word that starts the object, or nothing when it counts in any case.</param>
+    private void Read(int start, IndirectReference? number, int? readAt)
+    {
+        ReadValues(start, number, readAt);
+        if (_isTooCostly)
+        {
+            if (readAt is { } place && number is null && !IsAfterNumberOrSpace(place - "ob"u8.Length))
+            {
+                // In the data of a picture these letters turn up by chance. The library looks at them, but reads no object there.
+                _cost = 0;
+            }
+            else
+            {
+                graph.Refuse(readAt, TooCostly);
+            }
+        }
+
+        if (readAt is { } at)
+        {
+            graph.AddCost(at, _cost);
+        }
+    }
+
+    private void ReadValues(int start, IndirectReference? number, int? readAt)
     {
         IToken? beforeLast = null;
         IToken? last = null;
@@ -163,7 +212,7 @@ internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget bu
                 case CommentToken:
                     continue;
                 case OperatorToken { Data: "R" } when beforeLast is NumericToken of && last is NumericToken generation:
-                    graph.Add(number, new IndirectReferenceToken(new IndirectReference(of.Long, generation.Int)));
+                    graph.Add(number, new IndirectReferenceToken(new IndirectReference(of.Long, generation.Int)), readAt);
                     break;
                 case OperatorToken word when word.Data == "obj" || word.Data.EndsWith("endobj", StringComparison.Ordinal)
                     || word.Data.EndsWith("xref", StringComparison.Ordinal):
@@ -174,11 +223,11 @@ internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget bu
                 case DictionaryToken found:
                     NoteEncryption(found);
                     CheckList(found);
-                    graph.Add(number, found);
+                    graph.Add(number, found, readAt);
                     dictionary = found;
                     break;
                 case ArrayToken:
-                    graph.Add(number, token);
+                    graph.Add(number, token, readAt);
                     break;
             }
 
@@ -189,8 +238,13 @@ internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget bu
 
     private IEnumerable<IToken> Tokens(int start)
     {
-        var input = new CountingInput(
-            _bytes, MaxObjectMemory, () => budget.Fixed("has an object that takes more bytes of memory", MaxObjectMemory));
+        _isTooCostly = false;
+        _cost = 0;
+        var input = new CountingInput(_bytes, MaxObjectMemory, () =>
+        {
+            _isTooCostly = true;
+            return new InvalidDataException();
+        });
         var scanner = new CoreTokenScanner(input, usePdfDocEncoding: true, new StackDepthGuard(MaxNesting), useLenientParsing: true);
         scanner.Seek(start);
         while (true)
@@ -211,10 +265,11 @@ internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget bu
             finally
             {
                 _work += input.Work - before;
+                _cost = (int)Math.Min(input.Cost, MaxObjectMemory);
             }
 
             budget.ThrowIfCancelled();
-            if (_work > GuardedFileStream.MaxWork(file.Length))
+            if (_work > SpareWork + (2L * file.Length))
             {
                 throw budget.TooMuchWork();
             }
@@ -222,6 +277,8 @@ internal sealed class PdfObjectCheck(ReadOnlyMemory<byte> file, PdfReadBudget bu
             yield return scanner.CurrentToken;
         }
     }
+
+    private Exception TooCostly() => budget.Fixed("has an object that takes more bytes of memory", MaxObjectMemory);
 
     private void NoteEncryption(IToken token) =>
         _isEncrypted |= token is DictionaryToken dictionary && dictionary.Data.ContainsKey("Encrypt");

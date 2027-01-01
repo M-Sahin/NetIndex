@@ -35,7 +35,8 @@ public sealed class PdfDocumentLoaderOptions
 
     /// <summary>
     /// Maximum size of all unpacked streams together, in bytes. A stream that is used again counts again, and every stream
-    /// counts as at least 1 KiB. The content of all pages and forms is held to the same limit, packed or not.
+    /// counts as at least 1 KiB. What the objects and fonts of the file take in memory counts here too, as an estimate, and
+    /// can be many times their size. The content of all pages and forms is held to the same limit, packed or not.
     /// Default is 256 MiB, minimum 1.
     /// </summary>
     public long MaxTotalStreamBytes { get; set; } = 256L * 1024 * 1024;
