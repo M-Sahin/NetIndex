@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NetIndex.Ingestion.Docx`: a file over `MaxInputSizeBytes` now fails with `NetIndexDocumentLoadException`, reason `TooLarge`, instead of `InvalidDataException`. A limit below 1 fails with `NetIndexConfigurationException` when the loader is constructed.
 - `NetIndex.Ingestion.Docx` reads a document element by element instead of building it in memory first. The text is the same, and large documents take less memory.
 - `NetIndex.Ingestion.Pdf` no longer reads pictures and colours, and reads a page without keeping all its characters. The text is the same. A PDF in which only a picture or a colour is damaged now loads with its text; any other damage fails as before.
+- `NetIndex.Ingestion.Mail`: `MailAttachmentLoader` lists an attachment that its loader refuses as too large with the reason `too-large` instead of `load-failed`.
 
 ## [0.9.9] - 2026-12-22
 

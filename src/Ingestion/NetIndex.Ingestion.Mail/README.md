@@ -58,7 +58,7 @@ Fixed bounds behind them, each over the whole file: 50,000 parts or recipient en
 
 ## What is skipped, and what is flagged
 
-A part without a document is listed in `Skipped` with its name and a reason (`ReasonCode`): `unsupported` (pictures, archives, `winmail.dat`, everything NetIndex has no loader for), `too-deep`, `limit`, `too-large`, `external` (only a reference to a file elsewhere), `encrypted`, `malformed`, `unsupported-charset`; from `MailAttachmentLoader` also `no-loader` and `load-failed`. It never fails the message. Pictures inside the body are counted in `InlineImageCount`, not listed.
+A part without a document is listed in `Skipped` with its name and a reason (`ReasonCode`): `unsupported` (pictures, archives, `winmail.dat`, everything NetIndex has no loader for), `too-deep`, `limit`, `too-large`, `external` (only a reference to a file elsewhere), `encrypted`, `malformed`, `unsupported-charset`; from `MailAttachmentLoader` also `no-loader` and `load-failed`. That loader also lists an attachment as `too-large` when the PDF or Word loader refuses it because it unpacks to more than that loader's limits. It never fails the message. Pictures inside the body are counted in `InlineImageCount`, not listed.
 
 | Flag | Meaning |
 |---|---|

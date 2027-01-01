@@ -105,6 +105,10 @@ public sealed class MailAttachmentLoader
         {
             throw;
         }
+        catch (NetIndexDocumentLoadException exception) when (exception.Reason == DocumentLoadFailureReason.TooLarge)
+        {
+            return Skip(attachment, MailSkipReason.TooLarge, exception.GetType().Name);
+        }
 #pragma warning disable CA1031 // Whatever a format's loader throws on a hostile attachment must not fail the message.
         catch (Exception exception)
 #pragma warning restore CA1031

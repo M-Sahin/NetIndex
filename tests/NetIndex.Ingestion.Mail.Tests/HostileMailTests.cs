@@ -26,6 +26,27 @@ public class HostileMailTests
     }
 
     [Fact]
+    public async Task At_a_depth_of_one_attached_messages_are_listed_and_not_readAsync()
+    {
+        var options = new MailLoaderOptions { MaxMessageDepth = 1 };
+        var inner = Encoding.ASCII.GetBytes(Eml.Nested(1));
+        var eml = Eml.Message(Eml.Multipart("mixed", Eml.Text("body 1"), Eml.Attached(Eml.Nested(1)), Eml.File("in.eml", "message/rfc822", inner)));
+        foreach (var mail in (MailDocument[])[await Load.EmlAsync(eml, options), await Load.MsgAsync(Msg.Nested(2).Build(), options)])
+        {
+            mail.Content.Should().EndWith("body 1");
+            mail.AttachedMessages.Should().BeEmpty();
+            mail.Skipped.Should().NotBeEmpty().And.OnlyContain(skipped => skipped.ReasonCode == "too-deep");
+        }
+
+        // Both readers hand over an attached message in one of these ways, and nothing unpacks it before its depth is known.
+        var draft = new MailDraft(new MailReadContext(options, null, null, CancellationToken.None));
+        static InvalidOperationException Opened() => new("An attached message below the last level was opened.");
+        draft.Add(new SourcePart { ReadMessage = _ => throw Opened() });
+        draft.Add(new SourcePart { RawName = "in.msg", Measure = _ => throw Opened(), Read = () => throw Opened() });
+        draft.Build().Skipped.Select(skipped => (skipped.ReasonCode, skipped.Detail)).Should().Equal(("too-deep", null), ("too-deep", null));
+    }
+
+    [Fact]
     public async Task Levels_are_counted_across_formatsAsync()
     {
         var file = Encoding.ASCII.GetBytes(Eml.Nested(2));

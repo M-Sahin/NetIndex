@@ -59,6 +59,24 @@ public class MailAttachmentLoaderTests
     }
 
     [Fact]
+    public async Task Attachment_that_unpacks_to_too_much_is_listed_as_too_largeAsync()
+    {
+        var mail = await Load.EmlAsync(Eml.Message(Eml.Multipart("mixed", Eml.Text("x"),
+            Eml.File("plan.pdf", "application/pdf", Load.Resource("sample.pdf")),
+            Eml.File("plan.docx", "application/octet-stream", Load.Resource("sample.docx")),
+            Eml.File("ok.md", "text/markdown", "fine"u8.ToArray()))));
+
+        var results = await RunAsync(
+            Services(b => b.UsePdfDocumentLoader(o => o.MaxTextCharacters = 1).UseWordDocumentLoader(o => o.MaxTextCharacters = 1)
+                .UseMarkdownDocumentLoader().UseMailDocumentLoaders()),
+            mail);
+
+        results.Where(r => r.Skipped is not null).Select(r => (r.Skipped!.Name, r.Skipped.ReasonCode, r.Skipped.Detail)).Should().Equal(
+            ("plan.pdf", "too-large", nameof(NetIndexDocumentLoadException)), ("plan.docx", "too-large", nameof(NetIndexDocumentLoadException)));
+        results[3].Document!.Content.Should().Contain("fine");
+    }
+
+    [Fact]
     public async Task Without_a_message_id_the_parent_document_id_remainsAsync()
     {
         var mail = await Load.EmlAsync("Subject: x\r\n" + Eml.Multipart("mixed", Eml.Text("x"), Eml.File("ok.md", "text/markdown", "fine"u8.ToArray())));
