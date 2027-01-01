@@ -27,6 +27,8 @@ A `.docx` is a compressed package, so a small file can unpack to a very large on
 
 A file over a limit fails with `NetIndexDocumentLoadException`, reason `TooLarge`, and the message names the option. It is refused while it is unpacked and never cut short. Parts that hold no text of the document, such as pictures and styles, are not unpacked and don't count.
 
+This loader has no OCR route: text inside pictures is not read, and these limits don't apply to an OCR engine that you run yourself.
+
 Fixed bounds behind them, each far from what a word processor writes: 100,000 different names in one part, 1,000 attributes on one element, and 100,000 elements and attributes inside an element that should be empty.
 
 [Full documentation and source →](https://github.com/M-Sahin/NetIndex#readme)

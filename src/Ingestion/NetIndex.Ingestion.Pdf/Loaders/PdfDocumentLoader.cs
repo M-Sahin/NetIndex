@@ -3,16 +3,13 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using NetIndex.Core.Abstractions;
+using NetIndex.Ingestion.Pdf.Internal;
 using NetIndex.Ingestion.Pdf.Options;
-using UglyToad.PdfPig;
-using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 using PdfDocument = NetIndex.Ingestion.Pdf.Documents.PdfDocument;
-using PdfPigDocument = UglyToad.PdfPig.PdfDocument;
 
 namespace NetIndex.Ingestion.Pdf.Loaders;
 
@@ -21,6 +18,10 @@ namespace NetIndex.Ingestion.Pdf.Loaders;
 /// When extracted text falls below the configured threshold the loader delegates
 /// to an optional <see cref="IVisionExtractor"/> for OCR-based extraction.
 /// </summary>
+/// <remarks>
+/// Pictures and colours are not read, so damage in those alone doesn't fail a load. A file over a limit in
+/// <see cref="PdfDocumentLoaderOptions"/> is refused; its text is never cut short.
+/// </remarks>
 public sealed class PdfDocumentLoader : IDocumentLoader<PdfFormat>
 {
     private readonly PdfDocumentLoaderOptions _options;
@@ -48,6 +49,7 @@ public sealed class PdfDocumentLoader : IDocumentLoader<PdfFormat>
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options.Value;
+        _options.Validate();
         _visionExtractor = extractor;
     }
 
@@ -64,6 +66,10 @@ public sealed class PdfDocumentLoader : IDocumentLoader<PdfFormat>
     /// <see cref="PdfDocumentLoaderOptions.MinimumTextPerPageThreshold"/> and no
     /// <see cref="IVisionExtractor"/> is configured.
     /// </exception>
+    /// <exception cref="NetIndexDocumentLoadException">
+    /// Thrown with the reason <see cref="DocumentLoadFailureReason.TooLarge"/> when the file is over a limit in
+    /// <see cref="PdfDocumentLoaderOptions"/>.
+    /// </exception>
     public Task<IDocument> LoadAsync(Stream stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -77,6 +83,10 @@ public sealed class PdfDocumentLoader : IDocumentLoader<PdfFormat>
     /// <param name="filePath">Absolute or relative path to the PDF file.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A populated <see cref="IDocument"/> with extracted text, metadata, and file URI.</returns>
+    /// <exception cref="NetIndexDocumentLoadException">
+    /// Thrown with the reason <see cref="DocumentLoadFailureReason.TooLarge"/> when the file is over a limit in
+    /// <see cref="PdfDocumentLoaderOptions"/>.
+    /// </exception>
     public async Task<IDocument> LoadAsync(string filePath, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
@@ -129,21 +139,12 @@ public sealed class PdfDocumentLoader : IDocumentLoader<PdfFormat>
         CancellationToken cancellationToken)
     {
         using var ms = new MemoryStream();
-        await stream.CopyToAsync(ms, cancellationToken).ConfigureAwait(false);
-        ms.Position = 0;
+        var budget = new PdfReadBudget(_options, cancellationToken);
+        await CopyWithSizeLimitAsync(stream, ms, budget, cancellationToken).ConfigureAwait(false);
 
-        using var pdfDoc = PdfPigDocument.Open(ms);
-        var pageCount = pdfDoc.NumberOfPages;
-        var info = pdfDoc.Information;
-
-        var sb = new StringBuilder();
-        foreach (var page in pdfDoc.GetPages())
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            sb.AppendLine(ContentOrderTextExtractor.GetText(page));
-        }
-
-        var fullText = sb.ToString();
+        var (fullText, pageCount, info) = await PdfTextReader
+            .ReadAsync(ms.GetBuffer().AsMemory(0, (int)ms.Length), budget)
+            .ConfigureAwait(false);
 
         var averageCharsPerPage = pageCount > 0 ? fullText.Length / pageCount : 0;
         if (pageCount > 0 && averageCharsPerPage < _options.MinimumTextPerPageThreshold)
@@ -168,6 +169,26 @@ public sealed class PdfDocumentLoader : IDocumentLoader<PdfFormat>
 
         var dict = BuildBaseMetadata(pageCount, info, extraMetadata);
         return new PdfDocument(Guid.NewGuid().ToString("N"), fullText, dict, sourceUri);
+    }
+
+    private static async Task CopyWithSizeLimitAsync(
+        Stream source, MemoryStream destination, PdfReadBudget budget, CancellationToken cancellationToken)
+    {
+        if (source.CanSeek)
+        {
+            // Asking for the size first avoids reading at all, and making room twice.
+            var size = Math.Max(0, source.Length - source.Position);
+            budget.CheckInput(size);
+            destination.Capacity = (int)Math.Min(size, Array.MaxLength);
+        }
+
+        var buffer = new byte[81920];
+        int count;
+        while ((count = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            budget.CheckInput(destination.Length + count);
+            await destination.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static Dictionary<string, string> BuildBaseMetadata(

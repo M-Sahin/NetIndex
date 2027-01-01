@@ -12,11 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `NetIndex.Ingestion.Docx`: limits on what a Word file may unpack to, in `WordDocumentLoaderOptions`: `MaxPartCharacters` and `MaxTotalPartCharacters` (100,000,000 characters each), `MaxTextCharacters` (20,000,000), `MaxNestingDepth` (1,000) and `MaxPackageListBytes` (10,000,000). A file over a limit fails with `NetIndexDocumentLoadException`, reason `TooLarge`, while it is unpacked; it is never cut short. Parts that the loader doesn't read, such as pictures and styles, are not unpacked and don't count.
+- `NetIndex.Ingestion.Pdf`: limits on what a PDF may unpack to, in `PdfDocumentLoaderOptions`: `MaxInputSizeBytes` (100 MiB), `MaxStreamBytes` (64 MiB), `MaxTotalStreamBytes` (256 MiB), `MaxPageContentBytes` (2 MiB for one page or form), `MaxTextCharacters` (20,000,000), `MaxSavedGraphicsStates` (10,000) and `MaxDeclaredCount` (1,000,000). A file over a limit, or with parts that contain themselves, fails with `NetIndexDocumentLoadException`, reason `TooLarge`, before or while it is unpacked; it is never cut short. The limits don't apply to OCR, which reads the file by itself. A page with more than 2 MiB of drawing instructions, such as a large map, needs a higher `MaxPageContentBytes`.
 
 ### Changed
 
 - `NetIndex.Ingestion.Docx`: a file over `MaxInputSizeBytes` now fails with `NetIndexDocumentLoadException`, reason `TooLarge`, instead of `InvalidDataException`. A limit below 1 fails with `NetIndexConfigurationException` when the loader is constructed.
 - `NetIndex.Ingestion.Docx` reads a document element by element instead of building it in memory first. The text is the same, and large documents take less memory.
+- `NetIndex.Ingestion.Pdf` no longer reads pictures and colours, and reads a page without keeping all its characters. The text is the same. A PDF in which only a picture or a colour is damaged now loads with its text; any other damage fails as before.
 
 ## [0.9.9] - 2026-12-22
 
