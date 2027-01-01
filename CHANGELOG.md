@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.10] - 2027-01-01
+
+### Added
+
+- `NetIndex.Ingestion.Docx`: limits on what a Word file may unpack to, in `WordDocumentLoaderOptions`: `MaxPartCharacters` and `MaxTotalPartCharacters` (100,000,000 characters each), `MaxTextCharacters` (20,000,000), `MaxNestingDepth` (1,000) and `MaxPackageListBytes` (10,000,000). A file over a limit fails with `NetIndexDocumentLoadException`, reason `TooLarge`, while it is unpacked; it is never cut short. Parts that the loader doesn't read, such as pictures and styles, are not unpacked and don't count.
+
+### Changed
+
+- `NetIndex.Ingestion.Docx`: a file over `MaxInputSizeBytes` now fails with `NetIndexDocumentLoadException`, reason `TooLarge`, instead of `InvalidDataException`. A limit below 1 fails with `NetIndexConfigurationException` when the loader is constructed.
+- `NetIndex.Ingestion.Docx` reads a document element by element instead of building it in memory first. The text is the same, and large documents take less memory.
+
 ## [0.9.9] - 2026-12-22
 
 ### Added

@@ -172,14 +172,14 @@ public sealed class WordDocumentLoaderTests
 
     // --- DP4: size limit enforcement ---
 
-    /// <summary>Verifies that a stream exceeding MaxInputSizeBytes throws InvalidDataException.</summary>
+    /// <summary>Verifies that a stream exceeding MaxInputSizeBytes is refused as too large.</summary>
     [Fact]
-    public async Task LoadAsync_ExceedsSizeLimit_ThrowsInvalidDataExceptionAsync()
+    public async Task LoadAsync_ExceedsSizeLimit_IsTooLargeAsync()
     {
         var loader = CreateLoader(o => o.MaxInputSizeBytes = 1);
         await using var stream = GetSampleDocxStream();
         var act = () => loader.LoadAsync(stream);
-        await act.Should().ThrowAsync<InvalidDataException>();
+        (await act.Should().ThrowAsync<NetIndexDocumentLoadException>()).Which.Reason.Should().Be(DocumentLoadFailureReason.TooLarge);
     }
 
     // --- P11: LoadDirectoryAsync recursive ---
