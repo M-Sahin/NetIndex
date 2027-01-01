@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using DocumentFormat.OpenXml.Packaging;
@@ -12,6 +11,7 @@ using DocumentFormat.OpenXml.Wordprocessing;
 using Microsoft.Extensions.Options;
 using NetIndex.Core.Abstractions;
 using NetIndex.Ingestion.Docx.Documents;
+using NetIndex.Ingestion.Docx.Internal;
 using NetIndex.Ingestion.Docx.Options;
 using OpenXmlWordDoc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument;
 
@@ -20,19 +20,24 @@ namespace NetIndex.Ingestion.Docx.Loaders;
 /// <summary>
 /// Loads DOCX documents from streams, file paths, or directories,
 /// extracting text from body paragraphs, tables, headers, and footers.
+/// What a file may unpack to is bounded by <see cref="WordDocumentLoaderOptions"/>.
 /// </summary>
 public sealed class WordDocumentLoader : IDocumentLoader<DocxFormat>
 {
+    private const string CorePropertiesContentType = "application/vnd.openxmlformats-package.core-properties+xml";
+
     private readonly WordDocumentLoaderOptions _options;
 
     /// <summary>
     /// Initializes a new instance of <see cref="WordDocumentLoader"/>.
     /// </summary>
     /// <param name="options">Loader configuration options.</param>
+    /// <exception cref="NetIndexConfigurationException">Thrown when a limit in the options is out of its range.</exception>
     public WordDocumentLoader(IOptions<WordDocumentLoaderOptions> options)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options.Value;
+        _options.Validate();
     }
 
     /// <summary>
@@ -43,6 +48,9 @@ public sealed class WordDocumentLoader : IDocumentLoader<DocxFormat>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A populated <see cref="IDocument"/> with extracted text and metadata.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="stream"/> is null.</exception>
+    /// <exception cref="NetIndexDocumentLoadException">
+    /// Thrown with <see cref="DocumentLoadFailureReason.TooLarge"/> when the file exceeds a limit of the options.
+    /// </exception>
     public Task<IDocument> LoadAsync(Stream stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -57,6 +65,9 @@ public sealed class WordDocumentLoader : IDocumentLoader<DocxFormat>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A populated <see cref="IDocument"/> with extracted text, metadata, and file URI.</returns>
     /// <exception cref="ArgumentException">Thrown when <paramref name="filePath"/> is null, empty, or whitespace.</exception>
+    /// <exception cref="NetIndexDocumentLoadException">
+    /// Thrown with <see cref="DocumentLoadFailureReason.TooLarge"/> when the file exceeds a limit of the options.
+    /// </exception>
     public async Task<IDocument> LoadAsync(string filePath, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
@@ -100,75 +111,36 @@ public sealed class WordDocumentLoader : IDocumentLoader<DocxFormat>
     {
         using var ms = new MemoryStream();
         await CopyWithSizeLimitAsync(stream, ms, _options.MaxInputSizeBytes, cancellationToken).ConfigureAwait(false);
-        ms.Position = 0;
+
+        var budget = new WordReadBudget(_options, cancellationToken);
+        PackageChecker.Check(ms, budget);
 
         using var wordDoc = OpenXmlWordDoc.Open(ms, isEditable: false);
         var mainPart = wordDoc.MainDocumentPart;
+        var paragraphs = new ParagraphCollector(budget);
 
-        if (mainPart?.Document?.Body is null)
+        // Body (including paragraphs nested in tables, SDT, etc.)
+        if (mainPart is null || !WordPartReader.ReadBody(mainPart, paragraphs, budget))
         {
             return new WordDocument(Guid.NewGuid().ToString("N"), string.Empty, null, sourceUri);
         }
 
-        var sb = new StringBuilder();
-        var emittedCount = 0;
-
-        // Body (including paragraphs nested in tables, SDT, etc.)
-        foreach (var para in mainPart.Document.Body.Descendants<Paragraph>())
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var text = string.Concat(para.Descendants<Text>().Select(t => t.Text));
-            if (!string.IsNullOrWhiteSpace(text))
-            {
-                sb.AppendLine(text);
-                emittedCount++;
-            }
-        }
-
-        // Headers and footers
         foreach (var headerPart in mainPart.HeaderParts)
         {
-            var header = headerPart.Header;
-            if (header is null)
-            {
-                continue;
-            }
-            foreach (var para in header.Descendants<Paragraph>())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var text = string.Concat(para.Descendants<Text>().Select(t => t.Text));
-                if (!string.IsNullOrWhiteSpace(text))
-                {
-                    sb.AppendLine(text);
-                    emittedCount++;
-                }
-            }
+            WordPartReader.ReadAll(headerPart, typeof(Header), paragraphs, budget);
         }
 
         foreach (var footerPart in mainPart.FooterParts)
         {
-            var footer = footerPart.Footer;
-            if (footer is null)
-            {
-                continue;
-            }
-            foreach (var para in footer.Descendants<Paragraph>())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var text = string.Concat(para.Descendants<Text>().Select(t => t.Text));
-                if (!string.IsNullOrWhiteSpace(text))
-                {
-                    sb.AppendLine(text);
-                    emittedCount++;
-                }
-            }
+            WordPartReader.ReadAll(footerPart, typeof(Footer), paragraphs, budget);
         }
 
-        var content = sb.ToString();
+        var content = paragraphs.ToString();
+        CheckProperties(wordDoc, budget);
         var props = wordDoc.PackageProperties;
         var dict = new Dictionary<string, string>
         {
-            ["paragraph_count"] = emittedCount.ToString(CultureInfo.InvariantCulture)
+            ["paragraph_count"] = paragraphs.Count.ToString(CultureInfo.InvariantCulture)
         };
 
         AddIfPresent(dict, "title", props.Title);
@@ -192,9 +164,7 @@ public sealed class WordDocumentLoader : IDocumentLoader<DocxFormat>
         // For seekable streams a quick length check avoids reading at all.
         if (source.CanSeek && source.Length > maxBytes)
         {
-            throw new InvalidDataException(
-                $"DOCX input exceeds the configured limit of {maxBytes / (1024 * 1024)} MiB. " +
-                "Increase WordDocumentLoaderOptions.MaxInputSizeBytes to allow larger files.");
+            throw InputTooLarge(maxBytes);
         }
 
         var buffer = new byte[81920];
@@ -205,11 +175,25 @@ public sealed class WordDocumentLoader : IDocumentLoader<DocxFormat>
             totalRead += read;
             if (totalRead > maxBytes)
             {
-                throw new InvalidDataException(
-                    $"DOCX input exceeds the configured limit of {maxBytes / (1024 * 1024)} MiB. " +
-                    "Increase WordDocumentLoaderOptions.MaxInputSizeBytes to allow larger files.");
+                throw InputTooLarge(maxBytes);
             }
             await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static NetIndexDocumentLoadException InputTooLarge(long maxBytes) =>
+        WordReadBudget.TooLarge("has more bytes", maxBytes, nameof(WordDocumentLoaderOptions.MaxInputSizeBytes));
+
+    /// <summary>Title, author and the like are read into memory at once, so their part is checked before the first is asked for.</summary>
+    private static void CheckProperties(OpenXmlWordDoc wordDoc, WordReadBudget budget)
+    {
+        foreach (var part in wordDoc.Parts.Select(pair => pair.OpenXmlPart))
+        {
+            if (string.Equals(part.ContentType, CorePropertiesContentType, StringComparison.OrdinalIgnoreCase))
+            {
+                using var properties = part.GetStream(FileMode.Open, FileAccess.Read);
+                PartChecker.CheckPart(properties, budget);
+            }
         }
     }
 

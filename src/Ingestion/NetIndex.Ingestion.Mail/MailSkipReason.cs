@@ -14,7 +14,7 @@ public enum MailSkipReason
     /// <summary><c>limit</c>: the file holds more attachments than the limit.</summary>
     Limit = 2,
 
-    /// <summary><c>too-large</c>: the attachment is larger than the limit.</summary>
+    /// <summary><c>too-large</c>: the attachment is larger than the limit, or its loader refused it because it unpacks to too much.</summary>
     TooLarge = 3,
 
     /// <summary><c>external</c>: the content is not in the message, only a reference to it. The reference was not followed.</summary>
